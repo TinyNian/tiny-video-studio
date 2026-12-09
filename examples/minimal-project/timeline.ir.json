@@ -1,0 +1,33 @@
+{
+  "schema_version": "video-studio.ir.v1",
+  "project_id": "minimal-demo",
+  "fps": 30,
+  "resolution": [1920, 1080],
+  "shots": [
+    {
+      "id": "S01",
+      "start_frame": 0,
+      "end_frame": 90,
+      "render_kind": "code_motion_remotion",
+      "density_tier": "atmosphere",
+      "action_from_frame_1": true,
+      "audio": { "vo_segment_id": "1" }
+    },
+    {
+      "id": "S02",
+      "start_frame": 90,
+      "end_frame": 270,
+      "render_kind": "code_motion_remotion",
+      "density_tier": "mechanism",
+      "audio": { "vo_segment_id": "3" }
+    },
+    {
+      "id": "S03",
+      "start_frame": 270,
+      "end_frame": 360,
+      "render_kind": "code_motion_remotion",
+      "density_tier": "climax",
+      "audio": { "vo_segment_id": "4" }
+    }
+  ]
+}

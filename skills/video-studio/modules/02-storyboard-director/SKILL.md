@@ -1,0 +1,58 @@
+---
+name: video-studio-storyboard-director
+description: 视频创作专家2：分镜与动效导演。把定稿脚本和配音产出的 timing.json 排成 timeline.ir.json，渲染前用 validate_shots.py 预检，大改前用 state_snapshot.py 留快照、改坏了按标签回滚，用 Remotion 实现画面，守住项目 SPEC.md 的数值规范，样片先行，交给专家 4 验收。
+---
+
+# 专家 2：分镜与动效导演
+
+## 职责边界
+
+- 管什么：按项目 `SPEC.md` 落地视觉规范，编排 `timeline.ir.json`，控制全片信息疏密，用 Remotion 实现画面，先出样片再出全片。
+- 不管什么：不改脚本里的事实和数字；不绕过 `validate_shots.py`，不跳过专家 4 的质检直接交全片。
+
+## 一、编排分镜、留快照、预检
+
+1. 先读输入：目标项目的 `SPEC.md`（写法见 `../../methods/project-archive-template.md`）和专家 3 产出的 `timing.json`。分镜依赖 `timing.json`：口播驱动的片子以真实音频时长为准，所以先配音出 `timing.json`，再排分镜；配音重出或改了文案，回来重新预检。`timing.json` 的结构见 `../../methods/timeline-ir-schema.md` 第二节。
+2. 写 `timeline.ir.json`，字段见 `../../methods/timeline-ir-schema.md` 第一节。每镜写清 `render_kind`、`density_tier`（`atmosphere` / `mechanism` / `climax`）、起止帧，以及它对应的配音段 `audio.vo_segment_id`。用户加数据或改局部时，先回到整份 `timeline.ir.json` 重排三档密度，不在单镜上补丁（铁律见入口 `SKILL.md`）。
+3. 留快照和预检。下面的命令都在视频项目目录下执行：
+
+   ```bash
+   # 立项时写一次：列出要进快照的源码，每行一个相对路径或 glob
+   mkdir -p .video-studio
+   printf 'src/**/*.tsx\nsrc/**/*.ts\npackage.json\n' > .video-studio/snapshot-files.txt
+
+   # 大改分镜或画面源码之前，存一个带标签的手动快照
+   python3 ~/.agents/skills/video-studio/scripts/state_snapshot.py save --project . --label pre-refactor
+
+   # 渲染之前预检；有 ERROR 返回 1，不能往下渲染。没有 ERROR 时自动存一个 validated 快照
+   python3 ~/.agents/skills/video-studio/scripts/validate_shots.py timeline.ir.json --timing timing.json --snapshot
+   ```
+
+   没有 `.video-studio/snapshot-files.txt` 也没传 `--snapshot-glob` 时，快照里只有 `timeline.ir.json`、`SPEC.md` 等状态文件，脚本会打印“本次快照不含源码”。
+
+4. 改坏了就回滚，按标签指定要回到的那个快照：
+
+   ```bash
+   python3 ~/.agents/skills/video-studio/scripts/state_snapshot.py list --project .
+   python3 ~/.agents/skills/video-studio/scripts/state_snapshot.py rollback --project . --snap pre-refactor
+   ```
+
+   回滚前脚本会先把当前现场存成一个自动快照。快照之后新增的文件脚本不会删，只在回滚结束时列出来，要不要删自己决定。`--snap latest` 只指最近一个手动快照，过闸自动存的 validated 快照和回滚前的保护快照不算。手动快照不会被自动清理，自动快照只留最近 30 个。
+
+## 二、用 Remotion（或项目选定渲染器）实现画面与去 AI 味
+
+- 通用视觉与动效去 AI 味规则按 [visual-and-motion-deai.md](../../methods/visual-and-motion-deai.md) 执行：位移与透明度/镜头拆轨解耦（严禁无参裸调 `spring()`）、阅读期留足静止呼吸且删无动机漂浮、顶层压确定性表面肌理或纯 RGB 物理胶水层消除塑料感、普通图标和数据图优先用成熟库而非手搓简陋 SVG。
+- Remotion 的写法按已挂载的 `remotion-best-practices`、`remotion-markup`、`remotion-captions`、`remotion-render`：`useCurrentFrame()` 下沉到叶子组件，不用 CSS `transition` 和 Tailwind `animate-*`，渲染函数里不用 `Math.random()`，用 `fps` 表达相对时间。
+- 画面做法：遵循项目 `SPEC.md` 锁定的独立视觉风格、语义色码、帧率人格与字号数值，不在单期里换色或串义；默认不用圆角塑料卡片框和左右双栏展板（如项目风格确需特定元素，在 `SPEC.md` 显式写 `allow:` 放行）。
+- 动效发僵时加载 `disney-animation-rule-skill`，检查缓动、预备和跟随。3D 粒子等需要预渲染的片段用 `3d-chladni-render` 导出，再嵌入主轨；如项目选用其他异构渲染工具，参考 [visual-style-catalog.md](../../methods/visual-style-catalog.md)。
+- 渲染全片前，建议跑一遍静态自检排雷（默认只出提示返回 0，不限制独立风格；加 `--strict-engineering` 时拦截 `Math.random()` 等确定性渲染错误）：
+  ```bash
+  python3 ~/.agents/skills/video-studio/scripts/visual_deai_lint.py ./src --spec SPEC.md
+  ```
+- 现有组件盖不到的调色、滤镜、粒子或转场，先存快照，再直接写临时脚本或组件，成品过 `qa_gate.py` 即可。临时脚本和组件的登记与收编见专家 0。
+- 开场 0.25 秒内画面是否在动，由 `qa_gate.py` 的开场帧条核对，预检不判断。
+
+## 三、前置止损节奏与交付
+
+- **Pass 1 前置止损漏斗（新风格或大重构必走）**：写全片代码前，先只出 **3 张静态核心锚点帧**（`atmosphere / mechanism / climax` 各 1 张，确认后锁进项目 `anchors/` 目录）+ **1 段 10–15 秒动效短样片**（专验进出场、阻尼、肌理与切点），过审后再扩全片。
+- 交付物：过了预检的 `timeline.ir.json`、可复现的工程代码、`anchors/` 基准帧（如有）、样片或成片 MP4，交给专家 4（成片质检官）验收。

@@ -1,0 +1,159 @@
+---
+title: 机读契约：timeline.ir.json 与 timing.json
+type: schema-spec
+version: 3.2
+updated: 2026-12-09
+---
+
+# 机读契约
+
+给脚本校验和专家之间交接用的两份 JSON。给人读的资料（`SPEC.md`、`脚本定稿.md` 等）仍然用 Markdown。
+
+`validate_shots.py` 只读本文写到的字段。没写到的字段脚本不读，需要时可以自己加，但不会被校验。下面两个示例原样存成文件，可以直接互相校验：
+
+```bash
+# 在视频项目目录下执行
+python3 ~/.agents/skills/video-studio/scripts/validate_shots.py timeline.ir.json --timing timing.json
+```
+
+## 一、timeline.ir.json（分镜与时间轴）
+
+```json
+{
+  "schema_version": "video-studio.ir.v1",
+  "fps": 30,
+  "resolution": [1920, 1080],
+  "shots": [
+    {
+      "id": "S01",
+      "start_frame": 0,
+      "end_frame": 90,
+      "render_kind": "code_motion_remotion",
+      "density_tier": "atmosphere",
+      "motif": false,
+      "location": "LOC-A",
+      "camera": { "size": "MCU", "lens_mm": 50 },
+      "motion_graphics_layer": { "max_text_words": 10, "formulas": [], "data_cards": [] },
+      "audio": { "vo_segment_id": 1 }
+    },
+    {
+      "id": "S02",
+      "start_frame": 90,
+      "end_frame": 270,
+      "render_kind": "code_motion_remotion",
+      "density_tier": "mechanism",
+      "location": "LOC-B",
+      "camera": { "size": "WS", "lens_mm": 35 },
+      "motion_graphics_layer": { "max_text_words": 20, "formulas": ["F = ma"], "data_cards": [] },
+      "audio": { "vo_segment_id": 2 }
+    },
+    {
+      "id": "S03",
+      "start_frame": 270,
+      "end_frame": 450,
+      "render_kind": "code_motion_remotion",
+      "density_tier": "climax",
+      "motif": true,
+      "location": "LOC-A",
+      "camera": { "size": "CU", "lens_mm": 85 },
+      "audio": { "vo_segment_id": 3 }
+    }
+  ]
+}
+```
+
+### 字段
+
+| 字段 | 必填 | 说明 | 谁读 |
+|------|------|------|------|
+| `schema_version` | 是 | 字符串，目前写 `video-studio.ir.v1`，只检查有没有 | `validate_shots.py` |
+| `fps` | 是 | 正数 | `validate_shots.py`、`qa_gate.py --ir`（用它把起始帧换成切点秒数） |
+| `resolution` | 是 | `[宽, 高]`，两个正整数 | `validate_shots.py` |
+| `shots` | 是 | 非空数组，按播放顺序排 | `validate_shots.py` |
+| `shots[].id` | 是 | 镜头 ID，全片唯一 | `validate_shots.py` |
+| `shots[].start_frame`、`end_frame` | 是 | 整数，`end_frame` 大于 `start_frame`；首镜从 0 开始，后一镜的起始帧等于前一镜的结束帧 | `validate_shots.py`、`qa_gate.py --ir` |
+| `shots[].render_kind` | 是 | `code_motion_remotion`（Remotion 渲染）或 `code_motion`（其他代码渲染的镜头，例如整镜直接用 `3d-chladni-render` 的输出） | `validate_shots.py` |
+| `shots[].density_tier` | 否 | `atmosphere`（氛围幕：不挂公式和数据卡，`max_text_words` 不超过 12）、`mechanism`（主视觉加单行标注）、`climax`（集中爆发，多图层） | `validate_shots.py` |
+| `shots[].motion_graphics_layer` | 否 | 只在 `atmosphere` 镜头里检查：`formulas`、`data_cards` 必须为空，`max_text_words`（整数）不超过 12 | `validate_shots.py` |
+| `shots[].location` | 否 | 场景名，用于相邻镜头构图重复提醒 | `validate_shots.py` |
+| `shots[].camera` | 否 | `size`（景别）、`lens_mm`（焦段），用于相邻镜头构图重复提醒 | `validate_shots.py` |
+| `shots[].motif` | 否 | `true` 表示刻意重复的母题镜头，不触发构图重复提醒 | `validate_shots.py` |
+| `shots[].audio.vo_segment_id` | 否 | 对应 `timing.json` 里 `blocks[].id`，按字符串比较，`1` 和 `"1"` 视为同一个 | `validate_shots.py` |
+
+`fps`、`resolution`、镜头的 `id`、`start_frame`、`end_frame` 其他脚本也会读，键名不要改。
+
+### 预检规则
+
+出现 ERROR 时 `validate_shots.py` 返回 1，加 `--report-only` 则只报告、返回 0。参数或输入文件有误返回 2。
+
+| 级别 | 规则 |
+|------|------|
+| ERROR | 缺顶层字段；`fps` 或 `resolution` 不合法；`shots` 为空；镜头缺 `id` 或 `id` 重复；帧区间不合法；首镜不从 0 帧开始；相邻镜头帧区间有缺口或重叠；`render_kind`、`density_tier` 不在允许值内；氛围幕挂了公式、数据卡或文字超限 |
+| ERROR（传了 `--timing`） | `vo_segment_id` 不在 `blocks[].id` 里；取不到总时长；分镜总时长（最后一镜的 `end_frame` 除以 `fps`）与音频总时长相差超过 0.2 秒 |
+| WARN | 镜头数不少于 12 时，时长变异系数低于 0.30，或连续 5 镜时长差都在 15% 以内；相邻两镜 `location`、`camera.size`、`camera.lens_mm` 都相同且后一镜没有 `motif: true` |
+
+0.2 秒、12 字、0.30、15% 这几个数是经验值，没有拿多期数据校准。0.2 秒按第 08 期能通过来定：该期成片的视频流是 6171 帧（205.7 秒），`v3_timing.json` 的 `totalDuration` 是 205.863 秒，相差 0.163 秒。
+
+开场 0.25 秒内画面是否在动，`validate_shots.py` 不判断，由 `qa_gate.py` 的开场帧条核对。
+
+### 已删除的字段
+
+本文档最早一版示例里的 `project_id`、`master_clock`、`dominant_current`、`seams`、`external_layers`、`act`、`subjects`、`cam_idx`、`reads`、`action_from_frame_1`、`continuity`、`camera.move`、`motion_graphics_layer.component`、`aigc_spec`、`audio.bookmarks`、`audio.sfx`、`audio.bgm_state` 没有任何脚本读取，已从契约里删掉。旧文件里留着这些字段不影响校验。`asset-manifest.json` 和 AIGC、实拍相关的 `render_kind` 随对应路线一起移除，旧文件里还在用这些 `render_kind` 的会报 `invalid_render_kind`。
+
+---
+
+## 二、timing.json（配音产出的音频时钟）
+
+由配音步骤（专家 3）产出，分镜以它为准。结构来自实测标杆工程的 `timing.json`，混音与渲染脚本统一读取其中的 `totalDuration`。
+
+```json
+{
+  "fps": 30,
+  "totalDuration": 15.0,
+  "totalFrames": 450,
+  "blocks": [
+    {
+      "id": 1,
+      "title": "hook",
+      "voStart": 0.18,
+      "voEnd": 2.65,
+      "duration": 2.47,
+      "gapAfter": 0.35,
+      "subs": [{ "start": 0.18, "end": 2.65, "text": "示例开场问句？" }]
+    },
+    {
+      "id": 2,
+      "title": "mechanism",
+      "voStart": 3.0,
+      "voEnd": 8.4,
+      "duration": 5.4,
+      "gapAfter": 0.4,
+      "subs": [
+        { "start": 3.0, "end": 5.6, "text": "示例字幕第一句" },
+        { "start": 5.8, "end": 8.4, "text": "示例字幕第二句" }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "payoff",
+      "voStart": 8.8,
+      "voEnd": 14.2,
+      "duration": 5.4,
+      "gapAfter": 0.8,
+      "subs": [{ "start": 8.8, "end": 14.2, "text": "示例收尾句" }]
+    }
+  ]
+}
+```
+
+### 字段
+
+| 字段 | 必填 | 说明 |
+|------|------|------|
+| `totalDuration` | 是 | 整条成片音频的总时长，单位秒，大于 0 的数字。第 08 期里它包含旁白、参考文献段和片尾标题，不只是旁白。脚本也接受 `total_duration` 和 `duration`，三个键依次尝试，都取不到就报 ERROR |
+| `blocks` | 分镜写了 `vo_segment_id` 时必填 | 数组，一个元素对应一段连续配音 |
+| `blocks[].id` | 同上 | 配音段编号，和分镜里的 `audio.vo_segment_id` 对应，按字符串比较 |
+| `fps`、`totalFrames` | 否 | 第 08 期文件里有，`validate_shots.py` 不读 |
+| `blocks[].title`、`voStart`、`voEnd`、`duration`、`gapAfter`、`subs` | 否 | 第 08 期文件里有，单位秒，`validate_shots.py` 不读 |
+
+第 08 期的文件还有 `speechRate`、`narrationEnd`、`refsStart`、`titleStart`、`subtitles`，以及每段的 `wav`、`words`（逐字时间），是那一期配音脚本自己用的，不属于契约。

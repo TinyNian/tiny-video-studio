@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""分镜预检：校验 timeline.ir.json，可对照 timing.json 的总时长，过闸后可留快照（只用标准库）。
+
+在视频项目目录下执行：
+  python3 ~/.agents/skills/video-studio/scripts/validate_shots.py timeline.ir.json --timing timing.json [--snapshot]
+
+ERROR（FAIL）：结构缺字段、镜头 ID 重复或缺失、帧区间不连续、首镜不从 0 帧起、render_kind 不在允许值内、
+  氛围幕挂了公式或数据卡、vo_segment_id 在 timing.json 里找不到、分镜总时长与音频总时长相差超过 0.2 秒、
+  传了 --timing 却取不到总时长。
+WARN：节奏过于平均、相邻镜头构图重复。只提醒，不影响退出码。
+开场 0.25 秒内画面是否在动，脚本不判断，由 qa_gate.py 的开场帧条核对。
+
+退出码：0 通过（含 WARN）；1 有 ERROR；2 参数或输入文件有误。`--report-only` 时有 ERROR 也返回 0。
+`--snapshot`：没有 ERROR 时调用 state_snapshot.py 存一个自动快照。要把源码带进快照，在项目里写
+`.video-studio/snapshot-files.txt`（每行一个相对路径或 glob），或临时用 `--snapshot-glob`。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import pathlib
+import sys
+from typing import Any
+
+VALID_RENDER_KINDS = {"code_motion_remotion", "code_motion"}
+VALID_DENSITY_TIERS = {"atmosphere", "mechanism", "climax"}
+ATMOSPHERE_MAX_TEXT = 12  # 氛围幕文字上限，经验值，未验证
+DRIFT_TOLERANCE_SEC = 0.2  # 分镜总时长与音频总时长的允许误差，经验值；第 08 期成片 205.7 秒对 totalDuration 205.863 秒，相差 0.163 秒
+DURATION_KEYS = ("totalDuration", "total_duration", "duration")
+
+
+def as_dict(v: Any) -> dict[str, Any]:
+    return v if isinstance(v, dict) else {}
+
+
+def read_total_duration(timing: dict[str, Any]) -> float | None:
+    """从 timing.json 顶层取总时长（秒）；三个键依次尝试，取不到或不是正数返回 None。"""
+    for key in DURATION_KEYS:
+        v = timing.get(key)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            return float(v)
+    return None
+
+
+def validate(ir: dict[str, Any], timing: dict[str, Any] | None = None) -> dict[str, Any]:
+    errors: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+
+    def err(rule: str, msg: str, shot_id: str | None = None) -> None:
+        errors.append({"level": "ERROR", "rule": rule, "shot_id": shot_id, "msg": msg})
+
+    def warn(rule: str, msg: str, shot_id: str | None = None) -> None:
+        warnings.append({"level": "WARNING", "rule": rule, "shot_id": shot_id, "msg": msg})
+
+    # 1. 顶层结构
+    for k in ("schema_version", "fps", "resolution", "shots"):
+        if k not in ir:
+            err("missing_top_field", f"缺少必填顶层字段 `{k}`。")
+    fps = ir.get("fps", 30)
+    if not isinstance(fps, (int, float)) or isinstance(fps, bool) or fps <= 0:
+        err("invalid_fps", f"`fps` 必须为正数，当前为 {fps}。")
+        fps = 30
+    res = ir.get("resolution")
+    if not (isinstance(res, list) and len(res) == 2 and all(isinstance(x, int) and x > 0 for x in res)):
+        err("invalid_resolution", f"`resolution` 必须为 [width, height] 正整数对，当前为 {res}。")
+
+    shots = ir.get("shots")
+    if not isinstance(shots, list) or not shots:
+        err("empty_shots", "`shots` 必须是非空数组。")
+        shots = []
+
+    # 2. timing.json：总时长与配音段 ID
+    audio_total_dur: float | None = None
+    vo_ids: set[str] = set()
+    if timing is not None:
+        audio_total_dur = read_total_duration(timing)
+        if audio_total_dur is None:
+            err("timing_no_duration", f"timing.json 顶层取不到总时长：需要 {' / '.join(DURATION_KEYS)} 之一，单位秒、大于 0 的数字。")
+        for blk in timing.get("blocks") or []:
+            if isinstance(blk, dict) and blk.get("id") is not None:
+                vo_ids.add(str(blk["id"]))
+
+    # 3. 逐镜校验
+    seen_ids: set[str] = set()
+    prev_end: int | None = None
+    prev_shot: dict[str, Any] | None = None
+    durations_sec: list[float] = []
+
+    for idx, s in enumerate(shots):
+        if not isinstance(s, dict):
+            err("invalid_shot", f"第 {idx + 1} 个镜头不是对象。")
+            continue
+        if s.get("id") in (None, ""):
+            err("missing_shot_id", f"第 {idx + 1} 个镜头缺少 `id`。")
+        sid = str(s.get("id") or f"index_{idx}")
+        if sid in seen_ids:
+            err("duplicate_shot_id", f"镜头 ID `{sid}` 重复。", sid)
+        seen_ids.add(sid)
+
+        sf, ef = s.get("start_frame"), s.get("end_frame")
+        if not (isinstance(sf, int) and isinstance(ef, int) and sf >= 0 and ef > sf):
+            err("invalid_frame_range", f"帧区间非法：start_frame={sf}, end_frame={ef}。", sid)
+            continue
+
+        if idx == 0:
+            if sf != 0:
+                err("first_shot_not_zero", f"首镜必须从第 0 帧开始，当前为 {sf}。", sid)
+        elif prev_end is not None and sf != prev_end:
+            err("frame_gap_or_overlap", f"与上一镜不连续：上一镜结束于 {prev_end}，本镜起于 {sf}。", sid)
+        prev_end = ef
+        durations_sec.append((ef - sf) / fps)
+
+        rkind = s.get("render_kind")
+        if rkind not in VALID_RENDER_KINDS:
+            err("invalid_render_kind", f"未知 render_kind `{rkind}`，允许值：{sorted(VALID_RENDER_KINDS)}。", sid)
+
+        tier = s.get("density_tier")
+        if tier and tier not in VALID_DENSITY_TIERS:
+            err("invalid_density_tier", f"未知 density_tier `{tier}`，允许值：atmosphere / mechanism / climax。", sid)
+        if tier == "atmosphere":
+            mg = as_dict(s.get("motion_graphics_layer"))
+            if mg.get("formulas") or mg.get("data_cards"):
+                err("atmosphere_overload", "density_tier=atmosphere 的镜头不能挂公式或数据卡片。", sid)
+            words = mg.get("max_text_words")
+            if isinstance(words, int) and words > ATMOSPHERE_MAX_TEXT:
+                err("atmosphere_text_too_dense", f"氛围幕 max_text_words={words}，超过 {ATMOSPHERE_MAX_TEXT}。", sid)
+
+        vo_id = as_dict(s.get("audio")).get("vo_segment_id")
+        if timing is not None and vo_id is not None and str(vo_id) not in vo_ids:
+            err("missing_vo_segment", f"vo_segment_id `{vo_id}` 不在 timing.json 的 blocks 里（现有 id：{sorted(vo_ids) or '无'}）。", sid)
+
+        # 相邻镜头同场景、同景别、同焦段，且都没标 motif，提醒一下
+        if prev_shot and not s.get("motif", False):
+            p_cam, c_cam = as_dict(prev_shot.get("camera")), as_dict(s.get("camera"))
+            if (
+                prev_shot.get("location")
+                and prev_shot.get("location") == s.get("location")
+                and p_cam.get("size")
+                and p_cam.get("size") == c_cam.get("size")
+                and p_cam.get("lens_mm") == c_cam.get("lens_mm")
+            ):
+                warn("repeated_framing", f"与上一镜（{prev_shot.get('id')}）景别和焦段相同；如果是刻意的母题，设 motif:true，否则错开景别。", sid)
+        prev_shot = s
+
+    # 4. 分镜总时长对照音频总时长
+    total_video_sec = (prev_end or 0) / fps
+    if audio_total_dur is not None and shots:
+        drift = abs(total_video_sec - audio_total_dur)
+        if drift > DRIFT_TOLERANCE_SEC:
+            err("audio_video_duration_drift", f"分镜总时长 {total_video_sec:.3f}s，音频总时长 {audio_total_dur:.3f}s，相差 {drift:.3f}s，超过 {DRIFT_TOLERANCE_SEC}s。")
+
+    # 5. 节奏提醒（镜头数 >= 12 才看）
+    if len(durations_sec) >= 12:
+        mean_d = sum(durations_sec) / len(durations_sec)
+        std_d = math.sqrt(sum((d - mean_d) ** 2 for d in durations_sec) / len(durations_sec))
+        cv = std_d / mean_d if mean_d > 0 else 0.0
+        if cv < 0.30:
+            warn("flat_shot_rhythm_cv", f"全片 {len(durations_sec)} 镜时长变异系数 CV={cv:.2f}（低于 0.30），节奏可能偏平。")
+        run_even = 1
+        for i in range(1, len(durations_sec)):
+            if abs(durations_sec[i] - durations_sec[i - 1]) / durations_sec[i - 1] <= 0.15:
+                run_even += 1
+                if run_even == 5:
+                    warn("five_even_shots_run", f"第 {i - 3}–{i + 1} 镜连续 5 镜时长差都在 15% 内，建议错开。")
+            else:
+                run_even = 1
+
+    return {
+        "status": "FAIL" if errors else ("WARN" if warnings else "PASS"),
+        "summary": {
+            "shot_count": len(shots),
+            "fps": fps,
+            "total_frames": prev_end or 0,
+            "total_duration_sec": round(total_video_sec, 3),
+            "audio_duration_sec": audio_total_dur,
+            "error_count": len(errors),
+            "warning_count": len(warnings),
+        },
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
+def load_json_object(path: pathlib.Path, what: str) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"读不了 {what} `{path}`：{exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{what} `{path}` 的顶层必须是 JSON 对象。")
+    return data
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="分镜预检：校验 timeline.ir.json（在视频项目目录下执行）")
+    ap.add_argument("ir", type=pathlib.Path, help="timeline.ir.json 路径")
+    ap.add_argument("--timing", type=pathlib.Path, help="timing.json 路径，用来对照总时长和 vo_segment_id")
+    ap.add_argument("--snapshot", action="store_true", help="没有 ERROR 时存一个自动快照")
+    ap.add_argument("--snapshot-label", default="validated", help="自动快照标签，默认 validated")
+    ap.add_argument("--snapshot-glob", action="append", default=[], help="随快照保存的源码 glob，可重复")
+    ap.add_argument("--project", type=pathlib.Path, help="视频项目根目录，快照用；默认取 timeline.ir.json 所在目录")
+    ap.add_argument("--report-only", action="store_true", help="有 ERROR 也返回 0（参数或输入文件有误仍返回 2）")
+    ap.add_argument("--json", action="store_true", help="输出 JSON")
+    args = ap.parse_args()
+
+    try:
+        ir = load_json_object(args.ir, "timeline.ir.json")
+        timing = load_json_object(args.timing, "timing.json") if args.timing else None
+    except ValueError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 2
+
+    res = validate(ir, timing=timing)
+
+    if args.snapshot:
+        if res["errors"]:
+            res["snapshot"] = {"status": "NOT_SAVED", "reason": "有 ERROR，没过闸，不存快照。"}
+        else:
+            script_dir = str(pathlib.Path(__file__).resolve().parent)
+            if script_dir not in sys.path:
+                sys.path.insert(0, script_dir)
+            import state_snapshot  # type: ignore
+
+            extra_files = [str(args.ir.resolve())] + ([str(args.timing.resolve())] if args.timing else [])
+            try:
+                sn = state_snapshot.save_snapshot(
+                    args.project or args.ir.resolve().parent,
+                    label=args.snapshot_label,
+                    extra_files=extra_files,
+                    globs=args.snapshot_glob,
+                    source="validate_shots",
+                )
+            except ValueError as exc:
+                print(f"[ERROR] {exc}", file=sys.stderr)
+                return 2
+            sn["note"] = state_snapshot.source_note(sn)
+            res["snapshot"] = sn
+
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        sm = res["summary"]
+        audio = f" | 音频 {sm['audio_duration_sec']}s" if sm["audio_duration_sec"] is not None else ""
+        print(f"[{res['status']}] 镜头 {sm['shot_count']} | {sm['total_frames']} 帧 ({sm['total_duration_sec']}s @{sm['fps']}fps){audio} | ERROR={sm['error_count']} WARN={sm['warning_count']}")
+        for e in res["errors"]:
+            print(f"  ERROR ({e['rule']}) {'[' + e['shot_id'] + '] ' if e['shot_id'] else ''}{e['msg']}")
+        for w in res["warnings"]:
+            print(f"  WARN  ({w['rule']}) {'[' + w['shot_id'] + '] ' if w['shot_id'] else ''}{w['msg']}")
+        if "snapshot" in res:
+            sn = res["snapshot"]
+            print(f"  SNAPSHOT [{sn['status']}] {sn.get('snapshot_id') or sn.get('reason', '')}".rstrip())
+            if sn.get("note"):
+                print(f"  {sn['note']}")
+    return 0 if args.report_only or not res["errors"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

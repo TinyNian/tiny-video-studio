@@ -1,0 +1,105 @@
+{
+  "schema_version": "video-studio.trigger-eval.v2",
+  "note": "这是人工核对清单，没有自动执行器。改过入口 SKILL.md 的 description 或路由表后，把每条 prompt 原样问一遍：正例要进 expected_skill 和 expected_module，负例（带 must_not_trigger）不能进 video-studio，应当走 expected_skill 指的那个技能。",
+  "description": "核对 video-studio 入口和 6 个模块的路由是否命中，以及相邻技能的请求有没有被误拉进来。",
+  "cases": [
+    {
+      "id": "pos-00-new-series",
+      "prompt": "我想做一个讲手机芯片是怎么造出来的系列，先帮我把项目搭起来",
+      "expected_skill": "video-studio",
+      "expected_module": "00-series-producer"
+    },
+    {
+      "id": "pos-00-next-episode",
+      "prompt": "下一期系列科普开工",
+      "expected_skill": "video-studio",
+      "expected_module": "00-series-producer",
+      "note": "老系列开工，只有系列创作档案.md 也算已有项目，应当先读档案，不重新立项。"
+    },
+    {
+      "id": "pos-01-deai-script",
+      "prompt": "帮我把这期口播稿过一遍，太像 AI 写的",
+      "expected_skill": "video-studio",
+      "expected_module": "01-narrative-script"
+    },
+    {
+      "id": "pos-01-hook",
+      "prompt": "这期开头不抓人，帮我想几个开场的说法",
+      "expected_skill": "video-studio",
+      "expected_module": "01-narrative-script"
+    },
+    {
+      "id": "pos-03-voice-and-music",
+      "prompt": "稿子定了，帮我配上音，再加点背景音乐和几个音效，音量别太吵",
+      "expected_skill": "video-studio",
+      "expected_module": "03-audio-sound-engineer"
+    },
+    {
+      "id": "pos-02-storyboard",
+      "prompt": "配音出来了，帮我排分镜做画面，别做成那种左右两个框的 PPT",
+      "expected_skill": "video-studio",
+      "expected_module": "02-storyboard-director"
+    },
+    {
+      "id": "pos-04-final-check",
+      "prompt": "成片出来了帮我查一遍再发",
+      "expected_skill": "video-studio",
+      "expected_module": "04-visual-qa-inspector"
+    },
+    {
+      "id": "pos-05-package",
+      "prompt": "帮我出抖音和小红书的发布包，标题和封面都要",
+      "expected_skill": "video-studio",
+      "expected_module": "05-release-analytics"
+    },
+    {
+      "id": "pos-05-retention",
+      "prompt": "上期数据出来了，帮我看看观众是从哪儿开始划走的",
+      "expected_skill": "video-studio",
+      "expected_module": "05-release-analytics",
+      "note": "已经拿到数据、要分析原因，走复盘；只是查数据本身走 douyin-open-cli。"
+    },
+    {
+      "id": "neg-ffmpeg-cut",
+      "prompt": "把这段 mp4 前后的黑屏剪掉，再转成 1080p 的 H.264",
+      "expected_skill": "ffmpeg-skill",
+      "must_not_trigger": "video-studio"
+    },
+    {
+      "id": "neg-remotion-component",
+      "prompt": "Remotion 里这个数字滚动的组件怎么写，useCurrentFrame 一直报错",
+      "expected_skill": "remotion-best-practices",
+      "must_not_trigger": "video-studio"
+    },
+    {
+      "id": "neg-sound-sfx",
+      "prompt": "帮我搜几个雷声和下雨的免费音效",
+      "expected_skill": "sound",
+      "must_not_trigger": "video-studio"
+    },
+    {
+      "id": "neg-douyin-data",
+      "prompt": "查一下我抖音号最近 10 条作品的播放量",
+      "expected_skill": "douyin-open-cli",
+      "must_not_trigger": "video-studio"
+    },
+    {
+      "id": "neg-brand-launch",
+      "prompt": "给我们的新产品做一条 15 秒的发布片",
+      "expected_skill": "brand-launch-video-star",
+      "must_not_trigger": "video-studio"
+    },
+    {
+      "id": "neg-far-calendar",
+      "prompt": "帮我查一下明天下午三点的会议安排，再给同事发条飞书消息",
+      "expected_skill": "lark",
+      "must_not_trigger": "video-studio"
+    },
+    {
+      "id": "neg-far-ui-polish",
+      "prompt": "帮我把官网登录页的按钮间距和对比度微调一下",
+      "expected_skill": "ui-polish",
+      "must_not_trigger": "video-studio"
+    }
+  ]
+}
