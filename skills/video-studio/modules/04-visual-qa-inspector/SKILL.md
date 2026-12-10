@@ -36,6 +36,7 @@ python3 ~/.agents/skills/video-studio/scripts/qa_gate.py final.mp4 \
 5. 内建扫描，在片中任何位置：黑场达到 1.0 秒，画面静止达到 3.0 秒，静音超过 2.0 秒。报告里列出每一处的起止时间。短于 1.0 秒的黑段只记警告。这三个阈值是经验值，只用第 08 期成片校过：该片最长黑段 0.33 秒，最长单段静帧 2.47 秒，没有静音段。
 6. 找到 ffmpeg-skill 时，再取它的 `check.py --content --json` 里的 `black`、`frozen`、`silence`、`dropouts`、`flashes`、`first frame` 六行，任何一行不是 PASS 就判 FAIL。内建扫描和 `check.py` 两路结果取并集。
 7. 联系表或开场条没生成。这两张图是审片人必看的，缺一张就没法审，所以记一条 FAIL，原因见报告的 `evidence.errors`。切点条、手机端拼图、闪帧条出图失败只记警告。
+8. 高静止伪动效（防 PPT 混过关）。片长达到 15 秒且 `rhythm-barcode.jpg` 计算出的 `calm_ratio ≥ 0.90` 且 `motion_l1_avg < 0.80` 时判 FAIL（典型特征是靠 2%–3% 微缩放配进度条绕过静帧检测，全片九成以上时间几乎不动）；`0.85 ≤ calm_ratio < 0.90` 时记警告。确属刻意极简静画风格的片子可传 `--allow-high-calm` 降为警告。
 
 ffmpeg-skill 依次在环境变量 `FFMPEG_SKILL_DIR`、`~/.agents/skills/ffmpeg-skill` 里找，报告记下所用的版本和 git 提交号。没找到时只有内建扫描，报告会写明上游的闪帧、数字爆断、首帧纯色这三项没有检查。`check.py` 的输出解析不出来时，报告的警告里写原因，不会悄悄当作通过。
 
@@ -64,7 +65,7 @@ ffmpeg-skill 依次在环境变量 `FFMPEG_SKILL_DIR`、`~/.agents/skills/ffmpeg
 ### 必查清单，每项注明看哪张图
 
 1. 开场。看 `opening-strip.jpg`：0 到 1 秒内主体是否在动，陌生人能不能一眼看出主图形。
-2. 风格与反模板。看联系表与 `anchors/`（如有）：是否忠实执行 `SPEC.md` 锁定的独立风格；有没有退化成未放行的圆角塑料框、双栏展板、左侧装饰色条、紫蓝霓虹发光或简陋占位图。
+2. 风格与反模板。看联系表与 `anchors/`（如有）：是否忠实执行 `SPEC.md` 锁定的独立风格；有没有退化成未放行的圆角塑料框、直角纯白边框文字卡、双栏展板、左侧装饰色条、紫蓝霓虹发光或简陋占位图。
 3. 表面肌理与色彩一致。看 `rhythm-barcode.jpg` 与联系表：全片色彩有无莫名漂移、串色或偏色；画面是否存在大片塑料死平滑（非项目刻意极简白底）或材质割裂。
 4. 单镜动效与节奏。看 `motion-strips/*.jpg` 与 `rhythm-barcode.jpg` 中轨：单镜是否存在全员齐刷刷淡入上滑、明显橡皮筋过冲、阅读期无动机漂浮，或“前冲后死”式呆板节律。
 5. 信息疏密。看联系表与 `rhythm-barcode.jpg` 下轨：各段是否符合 `atmosphere / mechanism / climax` 的分层，哪一段过密或过空。

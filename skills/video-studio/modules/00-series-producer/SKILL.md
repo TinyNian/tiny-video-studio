@@ -22,6 +22,12 @@ description: 视频创作的立项与档案模块。负责新项目立项建档�
 
 命令都在视频项目目录下执行，脚本路径写法见入口 `SKILL.md` 第三节。
 
+### 双目录协作约定（云同步工作间与本地大文件工程分离时）
+
+若外层工作间为了避免同步体积过大，将文档档案放在云盘目录（如 iCloud/坚果云），而把 Remotion 工程、音视频素材和渲染产物放在本机独立目录（如 `~/Videos/<项目>/`）：
+- 以本机渲染工程目录作为 `validate_shots.py`、`visual_deai_lint.py`、`state_snapshot.py` 与 `qa_gate.py` 的唯一执行根目录，确保 `SPEC.md`、`timeline.ir.json`、`timing.json`、`.video-studio/snapshot-files.txt` 和 `src/` 位于同一目录树下（`SPEC.md` 可从文档目录软链过来，避免两份漂移）。
+- 云盘文档目录只保留总览、脚本稿件、错题集与指向本机工程及成片的路径记录，不在两边各存一套互相覆盖的配置文件。
+
 ## 二、接老项目
 
 只有 `系列创作档案.md` 的老系列，不重新立项：

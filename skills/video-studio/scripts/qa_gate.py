@@ -19,7 +19,9 @@ video-studio 成片质检脚本：数值硬检查 + 审片证据图。
                             切点超过 24 个时均匀抽 24 个，跳过的写进报告；
      flash-strips/*.jpg     每处亮度突变的前 3 帧加后 3 帧，标 FLASH；最多 8 张，跳过的写进报告；
      rhythm-barcode.jpg     全片三轨总览图：上轨 Movie Barcode 色带（查色偏/串色）、中轨帧间运动强度曲线
-                            （查“前冲后死”或节律呆板）、下轨时间刻度与切点标尺；仅作审片证据，不判失败；
+                            （查“前冲后死”或微缩放伪动效）、下轨时间刻度与切点标尺；
+                            片长 >= 15s 且同时满足 calm_ratio >= 0.90 与 motion_l1_avg < 0.80 时判 FAIL
+                            （防靠 2% 缓慢缩放+进度条绕过静帧检测，刻意静画风格可用 --allow-high-calm 放行）；
      motion-strips/*.jpg    抽样镜头的镜内 0.25s 等间隔 6 帧动效轨迹条（最多 6 张），供审片人看单镜动效质感；
      mobile-safe-360px-<platform>.jpg  只对竖屏成片出：360px 宽的 4 帧加平台界面遮挡红框（经验值，未对照平台文档）；
      mobile-360px.jpg       横屏成片出同样 4 帧，不画红框。
@@ -27,7 +29,7 @@ video-studio 成片质检脚本：数值硬检查 + 审片证据图。
 用法（在视频项目目录下执行）：
   python3 ~/.agents/skills/video-studio/scripts/qa_gate.py final.mp4 --out-dir ./qa_out \\
       [--ir timeline.ir.json] [--cuts 3.5,12.2] [--platform douyin|xiaohongshu|shorts|bilibili] \\
-      [--target-lufs -18.0] [--lufs-tol 1.0] [--report-only] [--json]
+      [--target-lufs -18.0] [--lufs-tol 1.0] [--allow-high-calm] [--report-only] [--json]
 
 ffmpeg-skill 位置：依次找环境变量 FFMPEG_SKILL_DIR、~/.agents/skills/ffmpeg-skill，
 都没有就只用内建扫描，并在报告里写明哪些检查没做。
@@ -64,6 +66,12 @@ FREEZE_DETECT_SEC = 2.0
 SILENCE_NOISE_DB = -50
 SILENCE_FAIL_SEC = 2.0     # 静音超过这个时长判失败
 SILENCE_DETECT_SEC = 1.0
+
+# 高静止伪动效拦截阈值（针对靠 2%–3% 缓慢缩放 + 进度条绕过 freezedetect 的 PPT 化成片）
+HIGH_CALM_MIN_DUR_SEC = 15.0
+CALM_RATIO_WARN = 0.85
+CALM_RATIO_FAIL = 0.90
+MOTION_L1_AVG_FAIL = 0.80
 
 # 亮度突变（闪帧）：缩到 160 宽后逐帧取亮度均值（0 到 255）。某一帧比前一帧跳变不小于 LUMA_JUMP，
 # 并且在 LUMA_MAX_FRAMES 帧之内回到跳变前那一帧的 ±LUMA_RETURN 以内，记一处。三个值是经验值，没有出处。
@@ -737,7 +745,7 @@ def build_rhythm_barcode(
         "motion_l1_avg": avg_diff,
         "motion_l1_max": round(peak_diff, 2),
         "calm_ratio": low_motion_ratio,
-        "note": "上轨全片色带，中轨帧间运动包络，下轨切点与密度层；数值仅作诊断，不判 FAIL",
+        "note": "上轨全片色带，中轨帧间运动包络，下轨切点与密度层；片长 >= 15s 且同时满足 calm_ratio >= 0.90 与 motion_l1_avg < 0.80 时默认判 FAIL",
     }
 
 
@@ -973,6 +981,8 @@ def main() -> int:
     ap.add_argument("--lufs-tol", type=float, default=LUFS_TOL)
     ap.add_argument("--ir", type=pathlib.Path, help="timeline.ir.json：取切点，并对照 fps 和 resolution")
     ap.add_argument("--cuts", type=str, help="手动指定切点秒数，逗号分隔，如 3.5,12.2")
+    ap.add_argument("--allow-high-calm", action="store_true",
+                    help="放行高静止占比（calm_ratio >= 0.90 且 motion_l1_avg < 0.80 仅记警告不判 FAIL）")
     ap.add_argument("--report-only", action="store_true", help="只出报告，有 FAIL 也返回 0")
     ap.add_argument("--json", action="store_true", help="把完整报告打印到标准输出")
     args = ap.parse_args()
@@ -1045,7 +1055,9 @@ def run(args: argparse.Namespace) -> int:
             "target_lufs": args.target_lufs, "lufs_tol": args.lufs_tol,
             "true_peak_max_dbtp": TRUE_PEAK_MAX_DBTP, "av_drift_max_sec": AV_DRIFT_MAX_SEC,
             "black_fail_sec": BLACK_FAIL_SEC, "freeze_fail_sec": FREEZE_FAIL_SEC, "silence_fail_sec": SILENCE_FAIL_SEC,
-            "note": "黑场、静帧、静音三个阈值是经验值，只用第 08 期成片校过",
+            "calm_ratio_warn": CALM_RATIO_WARN, "calm_ratio_fail": CALM_RATIO_FAIL,
+            "motion_l1_avg_fail": MOTION_L1_AVG_FAIL, "allow_high_calm": args.allow_high_calm,
+            "note": "黑场、静帧、静音三个阈值用第 08 期成片校过；高静止伪动效阈值防靠微缩放绕过静帧检测",
         },
         "ir_check": ir_info,
         "content_defects": {
@@ -1070,6 +1082,28 @@ def run(args: argparse.Namespace) -> int:
     for key, name in (("contact_sheet", "联系表"), ("opening_strip", "开场条")):
         if key not in ev:
             fails.append(f"{name}没生成，审片人拿不到图，不能算通过（原因见 evidence.errors）")
+
+    # 高静止占比拦截：防止用 2%–3% 微缩放 + 进度条绕过 freezedetect 却仍是静态 PPT
+    rb_info = ev.get("rhythm_barcode")
+    if isinstance(rb_info, dict) and vdur >= HIGH_CALM_MIN_DUR_SEC:
+        calm = rb_info.get("calm_ratio")
+        avg_m = rb_info.get("motion_l1_avg")
+        if isinstance(calm, (int, float)) and isinstance(avg_m, (int, float)):
+            if calm >= CALM_RATIO_FAIL and avg_m < MOTION_L1_AVG_FAIL:
+                msg = (
+                    f"全片静止占比过高（calm_ratio={calm:.3f} ≥ {CALM_RATIO_FAIL:.2f} 且 "
+                    f"motion_l1_avg={avg_m:.2f} < {MOTION_L1_AVG_FAIL:.2f}），疑似靠微缩放/进度条绕过静帧检查的静态 PPT；"
+                    "请重做分镜与画面运动，如确属刻意极简静画风格请传 --allow-high-calm 放行"
+                )
+                if args.allow_high_calm:
+                    warns.append(f"已放行高静止占比：{msg}")
+                else:
+                    fails.append(msg)
+            elif calm >= CALM_RATIO_WARN:
+                warns.append(
+                    f"全片静止占比偏高（calm_ratio={calm:.3f}，motion_l1_avg={avg_m:.2f}），请对照 rhythm-barcode.jpg 与 motion-strips 核查节奏是否呆板"
+                )
+
     report["status"] = "FAIL" if fails else "PASS"
     write_report(report, rep_path)
 

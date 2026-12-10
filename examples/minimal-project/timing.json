@@ -1,11 +1,49 @@
 {
   "fps": 30,
+  "timing_source": "word_aligned",
   "totalDuration": 12.0,
   "totalFrames": 360,
+  "cues": {
+    "overshoot": 90,
+    "damped_compare": 165,
+    "decouple_opacity": 270
+  },
   "blocks": [
-    { "id": "1", "voStart": 0.0, "voEnd": 3.0 },
-    { "id": "2", "voStart": 3.0, "voEnd": 6.0 },
-    { "id": "3", "voStart": 6.0, "voEnd": 9.0 },
-    { "id": "4", "voStart": 9.0, "voEnd": 12.0 }
+    {
+      "id": "1",
+      "voStart": 0.0,
+      "voEnd": 3.0,
+      "subs": [
+        { "start": 0.05, "end": 1.45, "text": "为什么动效总像橡皮筋" },
+        { "start": 1.55, "end": 2.95, "text": "症结都在默认阻尼比上" }
+      ]
+    },
+    {
+      "id": "2",
+      "voStart": 3.0,
+      "voEnd": 6.0,
+      "subs": [
+        { "start": 3.05, "end": 4.45, "text": "无参 spring 阻尼比只有 0.5" },
+        { "start": 4.55, "end": 5.95, "text": "理论过冲高达 16.3%" }
+      ]
+    },
+    {
+      "id": "3",
+      "voStart": 6.0,
+      "voEnd": 9.0,
+      "subs": [
+        { "start": 6.05, "end": 7.45, "text": "改用 380 和 31 的主力配方" },
+        { "start": 7.55, "end": 8.95, "text": "过冲立刻压回到 1.5%" }
+      ]
+    },
+    {
+      "id": "4",
+      "voStart": 9.0,
+      "voEnd": 12.0,
+      "subs": [
+        { "start": 9.05, "end": 10.45, "text": "位移与透明度彻底拆轨" },
+        { "start": 10.55, "end": 11.95, "text": "画面立刻稳下来不再发飘" }
+      ]
+    }
   ]
 }

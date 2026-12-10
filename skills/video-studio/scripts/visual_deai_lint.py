@@ -53,6 +53,14 @@ RE_AI_PURPLE_HEX = re.compile(r"#(?:7c3aed|8b5cf6|6366f1|a78bfa|00f0ff|00e5ff)\b
 RE_GLOW_PROP = re.compile(r"(?:shadowBlur\s*[:=]\s*[1-9]\d*|box-shadow\s*:[^;\n]*(?:rgba|#[0-9a-fA-F]{3,8}))", re.IGNORECASE)
 RE_GLASS = re.compile(r"backdrop-?filter\s*[:=][^;\n]*blur\s*\(", re.IGNORECASE)
 RE_LONG_SVG_PATH = re.compile(r"<path\b[^>]*\bd\s*=\s*['\"]([^'\"]{600,})['\"]", re.IGNORECASE)
+# 伪极简直角白底卡片框（去掉圆角但依然是白底 + 边框 + 大内边距的 PPT 卡片，兼容模板字符串 ${...}）
+RE_STYLE_OBJ = re.compile(r"style\s*=\s*\{\{(?:[^{}]|\$\{[^{}]*\})*\}\}", re.DOTALL)
+RE_WHITE_BG = re.compile(r"(?:backgroundColor|background)\s*:\s*['\"`]#(?:fff|ffffff|fefefe|fcfcfc)['\"`]", re.IGNORECASE)
+# 极微幅缓慢缩放（1%–4% 缩放常被用来骗过 freezedetect）
+RE_MICRO_SCALE = re.compile(
+    r"scale\s*\(\s*\$\{\s*1\s*\+\s*[^}]*\*\s*0\.0[1-4]\d*\s*\}\s*\)",
+    re.IGNORECASE,
+)
 
 
 def parse_spec_allows(spec_path: pathlib.Path | None) -> set[str]:
@@ -214,6 +222,31 @@ def scan_file(path: pathlib.Path, base: pathlib.Path, allows: set[str]) -> list[
             _line_no(text, m.start()),
             f"检测到超长裸写 <path d=...>（{len(m.group(1))} 字符），需确认是否为粗糙手搓占位图。",
             "常规图标改用 Phosphor/Lucide，复杂数据图用真实函数或 visx，精致手绘用独立资产文件或 Rough.js/p5.brush。",
+        )
+
+    # 10. VISUAL_WARN: 批量直角纯白边框文字卡（去掉圆角但本质仍是 PPT 卡片）
+    white_card_hits: list[int] = []
+    for m in RE_STYLE_OBJ.finditer(text):
+        blk = m.group(0)
+        if RE_WHITE_BG.search(blk) and re.search(r"\bborder\s*:", blk) and re.search(r"\bpadding\s*:", blk):
+            white_card_hits.append(_line_no(text, m.start()))
+    if len(white_card_hits) >= 3:
+        add(
+            "VISUAL_WARN",
+            "static_ppt_card_box",
+            white_card_hits[0],
+            f"同文件出现 {len(white_card_hits)} 处纯白实底加边框的大内边距容器，疑似把圆角塑料卡换成了直角白框 PPT 卡片。",
+            "改用无框画卷、真实界面录屏、结构示意图或空间运镜承载信息；如确系产品 UI 窗口演示，可在 SPEC.md 写 allow: static_ppt_card_box。",
+        )
+
+    # 11. MOTION_WARN: 1%–4% 极微幅缓慢缩放（常用于绕过 3s 静帧检查但无真实动效节奏）
+    for m in RE_MICRO_SCALE.finditer(text):
+        add(
+            "MOTION_WARN",
+            "micro_scale_freeze_bypass",
+            _line_no(text, m.start()),
+            "检测到 1%–4% 极微幅持续缩放（scale(1 + ... * 0.0x)），易沦为应付静帧检查的伪动效。",
+            "改用 Cue 驱动的局部聚焦、状态切换、步骤推进或空间镜头调度；如系刻意电影慢推，可在 SPEC.md 写 allow: micro_scale_freeze_bypass。",
         )
 
     return findings

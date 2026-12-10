@@ -1,6 +1,6 @@
 # tiny-video-studio
 
-一套面向 Coding Agent（Claude Code / Codex / Antigravity 等）的**全流程视频创作工作流与确定性门禁脚本库（v3.3）**，覆盖立项建档、文案去 AI 味、配音混音、分镜动效、成片质检与多平台发包复盘。
+一套面向 Coding Agent（Claude Code / Codex / Antigravity 等）的**全流程视频创作工作流与确定性门禁脚本库（v3.5）**，覆盖立项建档、文案去 AI 味、配音混音、分镜动效、成片质检与多平台发包复盘。
 
 核心设计哲学遵循 **State over Action**：确定性脚本只守住客观底线（校验门禁）与安全兜底（改前快照、一键回滚），其余视觉与动效实现空间完全交还给模型与创作者，不拿预定义动作列表锁死能力上限，也不对项目视觉风格设限。
 
@@ -16,9 +16,9 @@
 
 ```text
 tiny-video-studio/
-├── install.sh                       # 一键安装到 ~/.agents/skills/video-studio 及各 Agent 软链
+├── install.sh                       # 一键安装到 ~/.agents/skills/video-studio 及各 Agent 软链，并附环境与协同技能体检
 ├── skills/video-studio/
-│   ├── SKILL.md                     # 主控入口与 8 条铁律（v3.3）
+│   ├── SKILL.md                     # 主控入口与 8 条核心约束（v3.5）
 │   ├── methods/
 │   │   ├── shared-rules.md          # 引擎选型与通用做法依据
 │   │   ├── timeline-ir-schema.md    # timeline.ir.json 与 timing.json 统一契约
@@ -34,20 +34,28 @@ tiny-video-studio/
 
 ## 快速安装
 
-### 前置依赖
+### 前置依赖与协同技能
 - Python 3.10+（所有脚本仅用标准库；安装 `pillow` 可开启证据图时间码标注与 `rhythm-barcode.jpg`）
 - FFmpeg / ffprobe（用于成片质检、响度测量与音效起音检测）
-- 可选协同技能：[kajisho5/ffmpeg-skill](https://github.com/kajisho5/ffmpeg-skill)、[remotion-dev/skills](https://github.com/remotion-dev/skills)
+- 推荐公开协同技能（缺装易导致跳过部分质检或视觉退化成静态文字卡，执行 `./install.sh --check-only` 可一键检查并打印安装命令）：
+  - [kajisho5/ffmpeg-skill](https://github.com/kajisho5/ffmpeg-skill)
+  - [remotion-dev/skills](https://github.com/remotion-dev/skills)（5 个 `remotion-*` 技能）
+  - [vibe-motion/skills](https://github.com/vibe-motion/skills)、[vibe-motion/remotion-code-motion-explainer](https://github.com/vibe-motion/remotion-code-motion-explainer)、[vibe-motion/sound](https://github.com/vibe-motion/sound)
 
-### 一键挂载到本机 Agent
+### 一键挂载与体检
 
 ```bash
 git clone https://github.com/TinyNian/tiny-video-studio.git
 cd tiny-video-studio
 ./install.sh
+
+# 后续拉取更新或只查环境与 11 个协同技能是否齐备
+./install.sh --check-only
 ```
 
-默认将 `skills/video-studio` 软链到 `~/.agents/skills/video-studio`，并同步挂载到本机已存在的 Claude Code（`~/.claude/skills/`）、Codex（`~/.codex/skills/`）与 Antigravity（`~/.gemini/antigravity/skills/`）技能目录。传 `--copy` 可改为完整复制安装。
+默认将 `skills/video-studio` 软链到 `~/.agents/skills/video-studio`（已指向当前仓库时自动复用，不报错），并同步挂载到本机已存在的 Claude Code（`~/.claude/skills/`）、Codex（`~/.codex/skills/`）与 Antigravity（`~/.gemini/antigravity/skills/`）技能目录。传 `--copy` 可改为完整复制安装，传 `--force` 可覆盖旧链接。
+
+> **双目录工作间提示**：如果外层工作间把文档放云盘（如 iCloud/坚果云）、把大文件渲染工程放本机目录（如 `~/Videos/`），请以本机渲染工程目录作为执行校验与快照脚本的根目录，并在该目录下放置（或软链）`SPEC.md`、`timeline.ir.json`、`timing.json` 与 `src/`，避免配置与工程脱节。
 
 ## 本地脚本一览
 
@@ -57,10 +65,10 @@ cd tiny-video-studio
 |---|---|---|
 | 校验门禁 | `script_deai_gate.py lint` | 检查口播/字幕双轨 AI 腔、句长与气口，读取 `--voice voice.md` 放行词与禁词 |
 | 校验门禁 | `script_deai_gate.py diff` | 改稿保真对比，拦截改超比例、丢数字/专名、反转否定词或删出处 |
-| 校验门禁 | `validate_shots.py` | 校验 `timeline.ir.json` 与 `timing.json` 帧连续性、总时长与氛围密度，`--snapshot` 过闸自动存档 |
-| 校验门禁 | `qa_gate.py` | 成片硬检（响度/真峰值/黑场/静帧/静音/像素格式）并生成联系表、开场条、切点波形条、`rhythm-barcode.jpg` 与 `motion-strips/*.jpg` |
+| 校验门禁 | `validate_shots.py` | 校验 `timeline.ir.json` 与 `timing.json` 帧连续性、时长对齐、字幕无标点与字级时间戳，并提醒单镜过长（>15s）与镜头密度过低，`--snapshot` 过闸自动存档 |
+| 校验门禁 | `qa_gate.py` | 成片硬检（响度/真峰值/黑场/静帧/静音/像素格式/高静止伪动效拦截）并生成联系表、开场条、切点波形条、`rhythm-barcode.jpg` 与 `motion-strips/*.jpg` |
 | 安全兜底 | `state_snapshot.py` | 对状态文件与源码执行 `save / list / rollback`；回滚前自动保护当前现场，不删快照外文件 |
-| 提速工具 | `visual_deai_lint.py` | 渲染前静态扫描 `Math.random()`、无 `seed` 噪点、无参默认 `spring()` 与常见 AI 模板套路，支持 `SPEC.md` `allow:` 放行 |
+| 提速工具 | `visual_deai_lint.py` | 渲染前静态扫描 `Math.random()`、无 `seed` 噪点、无参默认 `spring()`、直角白底文字卡、1%–4% 缓慢微缩放与常见 AI 模板套路，支持 `SPEC.md` `allow:` 放行 |
 | 提速工具 | `script_deai_gate.py hook` | 硬检开场钩子字数、估算时长与禁词 |
 | 提速工具 | `package_lint.py` | 多平台标题字数、折叠线截断与标题/封面去复读检查 |
 | 提速工具 | `align_vo_subtitles.py` | 按 TTS 词句时间戳将配音与字幕精准对齐，生成字幕时间轴 |

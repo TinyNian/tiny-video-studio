@@ -7,7 +7,7 @@
 ERROR（FAIL）：结构缺字段、镜头 ID 重复或缺失、帧区间不连续、首镜不从 0 帧起、render_kind 不在允许值内、
   氛围幕挂了公式或数据卡、vo_segment_id 在 timing.json 里找不到、分镜总时长与音频总时长相差超过 0.2 秒、
   传了 --timing 却取不到总时长。
-WARN：节奏过于平均、相邻镜头构图重复。只提醒，不影响退出码。
+WARN：节奏过于平均、相邻镜头构图重复、单镜过长（未标 long_take）、整片镜头密度过低。只提醒，不影响退出码。
 开场 0.25 秒内画面是否在动，脚本不判断，由 qa_gate.py 的开场帧条核对。
 
 退出码：0 通过（含 WARN）；1 有 ERROR；2 参数或输入文件有误。`--report-only` 时有 ERROR 也返回 0。
@@ -28,6 +28,9 @@ VALID_RENDER_KINDS = {"code_motion_remotion", "code_motion"}
 VALID_DENSITY_TIERS = {"atmosphere", "mechanism", "climax"}
 ATMOSPHERE_MAX_TEXT = 12  # 氛围幕文字上限，经验值，未验证
 DRIFT_TOLERANCE_SEC = 0.2  # 分镜总时长与音频总时长的允许误差，经验值；第 08 期成片 205.7 秒对 totalDuration 205.863 秒，相差 0.163 秒
+MAX_SINGLE_SHOT_SEC = 15.0  # 单镜超过该时长且未显式标 long_take:true 时发出警告，防静态图文/PPT 拖镜
+MIN_TOTAL_FOR_DENSITY_SEC = 30.0  # 片长达到该秒数后检查整片平均镜长
+MAX_MEAN_SHOT_SEC = 12.0  # 平均每镜超过该时长时提醒镜头密度过低
 DURATION_KEYS = ("totalDuration", "total_duration", "duration")
 SUB_MAX_VISUAL_LEN = 16.5  # 展示字幕单行最大视觉字数（汉字 1.0，半角字符 0.55，16 字宽留 0.5 容差）
 # 展示字幕禁止出现的标点（小数点 6.6、百分号 15%、型号连字符 Type-C 与斜杠 I/O 放行）
@@ -158,7 +161,15 @@ def validate(ir: dict[str, Any], timing: dict[str, Any] | None = None) -> dict[s
         elif prev_end is not None and sf != prev_end:
             err("frame_gap_or_overlap", f"与上一镜不连续：上一镜结束于 {prev_end}，本镜起于 {sf}。", sid)
         prev_end = ef
-        durations_sec.append((ef - sf) / fps)
+        shot_dur = (ef - sf) / fps
+        durations_sec.append(shot_dur)
+
+        if shot_dur > MAX_SINGLE_SHOT_SEC and not s.get("long_take", False):
+            warn(
+                "shot_too_long",
+                f"单镜时长 {shot_dur:.1f}s 超过 {MAX_SINGLE_SHOT_SEC:.0f}s，易退化成静态图文或 PPT；请按视觉状态拆镜，如确系刻意设计的一镜到底空间运镜请在镜头上显式标 `long_take: true`。",
+                sid,
+            )
 
         rkind = s.get("render_kind")
         if rkind not in VALID_RENDER_KINDS:
@@ -199,7 +210,16 @@ def validate(ir: dict[str, Any], timing: dict[str, Any] | None = None) -> dict[s
         if drift > DRIFT_TOLERANCE_SEC:
             err("audio_video_duration_drift", f"分镜总时长 {total_video_sec:.3f}s，音频总时长 {audio_total_dur:.3f}s，相差 {drift:.3f}s，超过 {DRIFT_TOLERANCE_SEC}s。")
 
-    # 5. 节奏提醒（镜头数 >= 12 才看）
+    # 5. 节奏与镜头密度提醒
+    if total_video_sec >= MIN_TOTAL_FOR_DENSITY_SEC and durations_sec:
+        mean_all = sum(durations_sec) / len(durations_sec)
+        has_long_take = any(isinstance(s, dict) and s.get("long_take", False) for s in shots)
+        if mean_all > MAX_MEAN_SHOT_SEC and not has_long_take:
+            warn(
+                "low_shot_density",
+                f"全片 {total_video_sec:.1f}s 仅拆了 {len(durations_sec)} 镜（平均 {mean_all:.1f}s/镜，超过 {MAX_MEAN_SHOT_SEC:.0f}s），视觉切分过粗；请回到分镜重排节奏，或对刻意一镜到底的镜头显式标 `long_take: true`。",
+            )
+
     if len(durations_sec) >= 12:
         mean_d = sum(durations_sec) / len(durations_sec)
         std_d = math.sqrt(sum((d - mean_d) ** 2 for d in durations_sec) / len(durations_sec))

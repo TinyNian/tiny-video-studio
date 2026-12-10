@@ -44,7 +44,7 @@ description: 视频创作专家2：分镜与动效导演。把定稿脚本和配
 
 - 通用视觉与动效去 AI 味规则按 [visual-and-motion-deai.md](../../methods/visual-and-motion-deai.md) 执行：位移与透明度/镜头拆轨解耦（严禁无参裸调 `spring()`）、阅读期留足静止呼吸且删无动机漂浮、顶层压确定性表面肌理或纯 RGB 物理胶水层消除塑料感、普通图标和数据图优先用成熟库而非手搓简陋 SVG。
 - Remotion 的写法按已挂载的 `remotion-best-practices`、`remotion-markup`、`remotion-captions`、`remotion-render`：`useCurrentFrame()` 下沉到叶子组件，不用 CSS `transition` 和 Tailwind `animate-*`，渲染函数里不用 `Math.random()`，用 `fps` 表达相对时间。
-- 画面做法：遵循项目 `SPEC.md` 锁定的独立视觉风格、语义色码、帧率人格与字号数值，不在单期里换色或串义；默认不用圆角塑料卡片框和左右双栏展板（如项目风格确需特定元素，在 `SPEC.md` 显式写 `allow:` 放行）。
+- 画面做法：遵循项目 `SPEC.md` 锁定的独立视觉风格、语义色码、帧率人格与字号数值，不在单期里换色或串义；默认不用圆角塑料卡片框、直角纯白边框文字卡和左右双栏展板，严禁用 2%–3% 缓慢缩放配进度条应付静帧检测（如项目风格确需特定元素，在 `SPEC.md` 显式写 `allow:` 放行）。写法参考仓库 `examples/minimal-project/SampleScene.tsx`（含确定性纸纹肌理、Cue 驱动切换、拆轨阻尼与零标点气口字幕）。
 - **3D 实物资产生成与一镜到底融合（`workrally` + Blender）**：当片中需要真实器物/产品的高精度 3D 拆解、剖面、部件高亮或一镜到底运镜，但无现成 CAD/扫描件时，可调用全局 `workrally` 技能按四步做完：`workrally upload <参考图>` → `asset create` → `generate 3d --asset-id <id> --project-id <项目id> --poly-count 1500000 --poll`（固定 `hunyuan-3d-v3.0`）→ 拉取结果 `.glb` 导入 Blender。导入后必须对单图盲区（如背面、底足、对称度、内腔壁厚）做几何复检与修补，再统一布光、挂部件高亮材质通道或形态键渲染连续运镜；凭据走 `workrally auth login` 或环境变量 `WORKRALLY_API_KEY`，严禁写入脚本或仓库。
 - 动效发僵时加载 `disney-animation-rule-skill`，检查缓动、预备和跟随。3D 粒子等需要预渲染的片段用 `3d-chladni-render` 导出，再嵌入主轨；如项目选用其他异构渲染工具，参考 [visual-style-catalog.md](../../methods/visual-style-catalog.md)。
 - 渲染全片前，建议跑一遍静态自检排雷（默认只出提示返回 0，不限制独立风格；加 `--strict-engineering` 时拦截 `Math.random()` 等确定性渲染错误）：
@@ -56,5 +56,6 @@ description: 视频创作专家2：分镜与动效导演。把定稿脚本和配
 
 ## 三、前置止损节奏与交付
 
-- **Pass 1 前置止损漏斗（新风格或大重构必走）**：写全片代码前，先只出 **3 张静态核心锚点帧**（`atmosphere / mechanism / climax` 各 1 张，确认后锁进项目 `anchors/` 目录）+ **1 段 10–15 秒动效短样片**（专验进出场、阻尼、肌理与切点），过审后再扩全片。
-- 交付物：过了预检的 `timeline.ir.json`、可复现的工程代码、`anchors/` 基准帧（如有）、样片或成片 MP4，交给专家 4（成片质检官）验收。
+- **Pass 1 前置止损漏斗（硬前置，不可跳过）**：新风格或大重构在写全片代码和渲全片之前，必须先只出 **3 张静态核心锚点帧**（`atmosphere / mechanism / climax` 各 1 张，确认后锁进项目 `anchors/` 目录）+ **1 段 10–15 秒动效短样片**（专验进出场、阻尼、肌理、字号与切点）。未获得创作者对锚点帧和短样片的确认前，禁止直接渲染全片。
+- **双目录工程约束**：若外层工作间把文档与大文件分离存放，本阶段所有命令（`state_snapshot.py`、`validate_shots.py`、`visual_deai_lint.py`、Remotion 渲染）统一在本机工程根目录执行，且该目录下必须能直接读到 `SPEC.md`（可软链自文档目录）、`timing.json`、`timeline.ir.json` 与 `src/`。
+- 交付物：过了预检的 `timeline.ir.json`、可复现的工程代码、`anchors/` 基准帧、短样片或成片 MP4，交给专家 4（成片质检官）走独立上下文验收。
