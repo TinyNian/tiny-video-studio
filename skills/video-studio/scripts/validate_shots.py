@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""分镜预检：校验 timeline.ir.json，可对照 timing.json 的总时长，过闸后可留快照（只用标准库）。
+"""分镜预检：校验 timeline.ir.json，可对照 timing.json 的总时长，校验通过后可留快照（只用标准库）。
 
 在视频项目目录下执行：
   python3 ~/.agents/skills/video-studio/scripts/validate_shots.py timeline.ir.json --timing timing.json [--snapshot]
@@ -20,6 +20,7 @@ import argparse
 import json
 import math
 import pathlib
+import re
 import sys
 from typing import Any
 
@@ -28,6 +29,13 @@ VALID_DENSITY_TIERS = {"atmosphere", "mechanism", "climax"}
 ATMOSPHERE_MAX_TEXT = 12  # 氛围幕文字上限，经验值，未验证
 DRIFT_TOLERANCE_SEC = 0.2  # 分镜总时长与音频总时长的允许误差，经验值；第 08 期成片 205.7 秒对 totalDuration 205.863 秒，相差 0.163 秒
 DURATION_KEYS = ("totalDuration", "total_duration", "duration")
+SUB_MAX_VISUAL_LEN = 16.5  # 展示字幕单行最大视觉字数（汉字 1.0，半角字符 0.55，16 字宽留 0.5 容差）
+# 展示字幕禁止出现的标点（小数点 6.6、百分号 15%、型号连字符 Type-C 与斜杠 I/O 放行）
+FORBIDDEN_SUB_PUNCT_RE = re.compile(r"[，。？！；：、…—–｜“”‘’\"'《》〈〉【】\[\]（）(),?!;:]|(?<!\d)\.(?!\d)")
+
+
+def sub_visual_len(text: str) -> float:
+    return sum(0.55 if re.match(r"[\x00-\xff·]", ch) else 1.0 for ch in text)
 
 
 def as_dict(v: Any) -> dict[str, Any]:
@@ -70,16 +78,57 @@ def validate(ir: dict[str, Any], timing: dict[str, Any] | None = None) -> dict[s
         err("empty_shots", "`shots` 必须是非空数组。")
         shots = []
 
-    # 2. timing.json：总时长与配音段 ID
+    # 2. timing.json：总时长、配音段 ID 与字幕硬门禁（无标点、短句上限、字级时间戳）
     audio_total_dur: float | None = None
     vo_ids: set[str] = set()
     if timing is not None:
         audio_total_dur = read_total_duration(timing)
         if audio_total_dur is None:
             err("timing_no_duration", f"timing.json 顶层取不到总时长：需要 {' / '.join(DURATION_KEYS)} 之一，单位秒、大于 0 的数字。")
+        has_any_subs = False
+        punct_hits: list[str] = []
+        long_hits: list[str] = []
+        time_hits: list[str] = []
         for blk in timing.get("blocks") or []:
-            if isinstance(blk, dict) and blk.get("id") is not None:
-                vo_ids.add(str(blk["id"]))
+            if not isinstance(blk, dict):
+                continue
+            bid = blk.get("id")
+            if bid is not None:
+                vo_ids.add(str(bid))
+            b_start = blk.get("voStart")
+            b_end = blk.get("voEnd")
+            for si, sub in enumerate(blk.get("subs") or []):
+                has_any_subs = True
+                if not isinstance(sub, dict):
+                    continue
+                txt = str(sub.get("text") or "").strip()
+                st, ed = sub.get("start"), sub.get("end")
+                if not (isinstance(st, (int, float)) and isinstance(ed, (int, float)) and ed > st):
+                    time_hits.append(f"block {bid} sub#{si + 1}: start={st}, end={ed}")
+                elif isinstance(b_start, (int, float)) and isinstance(b_end, (int, float)):
+                    if st < b_start - 0.15 or ed > b_end + 0.15:
+                        time_hits.append(f"block {bid} sub#{si + 1} [{st:.2f}-{ed:.2f}] 超出块 [{b_start:.2f}-{b_end:.2f}]")
+                if FORBIDDEN_SUB_PUNCT_RE.search(txt):
+                    punct_hits.append(f"「{txt}」")
+                vlen = sub_visual_len(txt)
+                if vlen > SUB_MAX_VISUAL_LEN:
+                    long_hits.append(f"「{txt}」({vlen:.1f}字)")
+        if has_any_subs:
+            ts_src = timing.get("timing_source")
+            if ts_src != "word_aligned":
+                err(
+                    "subtitle_not_word_aligned",
+                    f"timing.json 包含字幕，但 timing_source={ts_src!r}（必须为 'word_aligned'，严禁按字数估算字幕时间；请用 align_vo_subtitles.py 生成）。",
+                )
+            if punct_hits:
+                sample = "、".join(punct_hits[:5])
+                err("subtitle_has_punctuation", f"共 {len(punct_hits)} 条展示字幕含禁止标点（示例：{sample}）。展示字幕必须零标点。")
+            if long_hits:
+                sample = "、".join(long_hits[:5])
+                err("subtitle_too_long", f"共 {len(long_hits)} 条展示字幕超过 {SUB_MAX_VISUAL_LEN:.1f} 视觉字（示例：{sample}）。请按语义与气口拆短。")
+            if time_hits:
+                sample = "；".join(time_hits[:5])
+                err("subtitle_time_invalid", f"共 {len(time_hits)} 条字幕时间戳非法或越界（示例：{sample}）。")
 
     # 3. 逐镜校验
     seen_ids: set[str] = set()
@@ -215,7 +264,7 @@ def main() -> int:
 
     if args.snapshot:
         if res["errors"]:
-            res["snapshot"] = {"status": "NOT_SAVED", "reason": "有 ERROR，没过闸，不存快照。"}
+            res["snapshot"] = {"status": "NOT_SAVED", "reason": "有 ERROR，校验没通过，不存快照。"}
         else:
             script_dir = str(pathlib.Path(__file__).resolve().parent)
             if script_dir not in sys.path:

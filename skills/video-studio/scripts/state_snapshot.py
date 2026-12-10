@@ -11,7 +11,7 @@
 再加上命令行的 --files、--glob。
 
 手动快照由 save 留下，不会被自动删除，`--snap latest` 只指最近一个手动快照。
-自动快照由 `validate_shots.py --snapshot` 过闸和 rollback 回滚前保护现场留下，只保留最近 30 个。
+自动快照由 `validate_shots.py --snapshot` 校验通过时和 rollback 回滚前保护现场留下，只保留最近 30 个。
 `--snap` 可写 latest、标签（同标签取最近一个）、完整 ID、序号或 ID 前缀。
 
 退出码：0 成功；1 没有可快照的文件或写入出错；2 参数、项目目录或快照名有误。

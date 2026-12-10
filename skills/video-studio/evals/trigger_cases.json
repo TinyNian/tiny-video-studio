@@ -11,7 +11,7 @@
     },
     {
       "id": "pos-00-next-episode",
-      "prompt": "下一期系列科普开工",
+      "prompt": "下期科普系列开工",
       "expected_skill": "video-studio",
       "expected_module": "00-series-producer",
       "note": "老系列开工，只有系列创作档案.md 也算已有项目，应当先读档案，不重新立项。"

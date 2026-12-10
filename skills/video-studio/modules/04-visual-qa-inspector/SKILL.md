@@ -9,7 +9,7 @@ description: 视频创作的成片质检模块。成片出来后先跑 qa_gate.p
 
 - 管什么：成片发布前的验收，包括数值检查、证据图、按清单看图裁决，以及把缺陷退回对应模块。
 - 不管什么：不替制作者改片；没看到证据图的成片不给 APPROVE。
-- 代码跑通、MP4 导出成功不等于成片合格。终审交给干净上下文的子代理，隔离规则和没有授权子代理时的写法见入口 [SKILL.md](../../SKILL.md) 铁律 4。
+- 代码跑通、MP4 导出成功不等于成片合格。终审交给干净上下文的子代理，隔离规则和没有授权子代理时的写法见入口 [SKILL.md](../../SKILL.md)「必须遵守的 8 条」第 4 条。
 
 ## 一、先跑 qa_gate.py
 
@@ -86,4 +86,4 @@ ffmpeg-skill 依次在环境变量 `FFMPEG_SKILL_DIR`、`~/.agents/skills/ffmpeg
 2. `shot_layout_or_render`：构图、信息疏密或渲染代码的问题，退回 [02-storyboard-director](../02-storyboard-director/SKILL.md)，整段重写这一镜或重排疏密，清掉旧的矛盾规则。
 3. `audio_sync_or_level`：退回 [03-audio-sound-engineer](../03-audio-sound-engineer/SKILL.md)，重调停顿、音效落点或背景音乐压低参数。
 
-同一个红项修 2 轮还没过，按入口铁律 3 停下来问创作者，并让 [00-series-producer](../00-series-producer/SKILL.md) 把原因记进项目的 `错题与经验集.md`。
+同一个红项修 2 轮还没过，按入口「必须遵守的 8 条」第 3 条停下来问创作者，并让 [00-series-producer](../00-series-producer/SKILL.md) 把原因记进项目的 `错题与经验集.md`。

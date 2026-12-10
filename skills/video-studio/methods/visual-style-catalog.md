@@ -1,8 +1,8 @@
 ---
 title: 可拓展视觉风格与开源渲染参考图谱（Reference Only）
 type: style-catalog
-version: 1.0
-updated: 2026-12-09
+version: 1.1
+updated: 2026-12-10
 ---
 
 # 可拓展视觉风格与开源渲染参考图谱
@@ -37,6 +37,7 @@ updated: 2026-12-09
 - **Remotion**（`remotion-dev/remotion`，现役主力）：配合已挂载的 5 个 `remotion-*` 技能，推荐按需补装官方 `@remotion/paths`、`@remotion/layout-utils`、`@remotion/noise`。
 - **FFmpeg 8.1.2 + `ffmpeg-skill`**（本机已装）：可直接执行纯 RGB 物理胶水层（红橙 Halation + `rgbashift` + 动态颗粒 + 暗角）、12fps 拍二抽帧、`siti`/`signalstats` 视觉节律扫描。
 - **GSAP**（`greensock/GSAP`，全插件免费，本机已挂 `gsap` 技能）：`SplitText`、`MorphSVG`、`Flip`、`DrawSVG` 均免费可用。
+- **Blender + `workrally` CLI（`hunyuan-3d-v3.0`，本机已装）**：支持用单张高清参考图通过 CLI 直接生成最高 150 万面 PBR 网格并导入 Blender 补盲区、做部件高亮通道、形态键对比与一镜到底 3D 运镜。
 - **本地动效/特效技能**（已安装）：`disney-animation-rule-skill`、`3d-chladni-render`、`fisheye-motion`、`printed-curtain-render`、`light-spotlight-render`、`remotion-code-motion-explainer`。
 
 ### 按需选用的高价值外部候选（实测核验，未预装）

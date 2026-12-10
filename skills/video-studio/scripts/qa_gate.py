@@ -1057,7 +1057,7 @@ def run(args: argparse.Namespace) -> int:
         "evidence": {"status": "pending"},
     }
     rep_path = args.out_dir / "qa_report.json"
-    write_report(report, rep_path)  # 数值先落盘，再出图
+    write_report(report, rep_path)  # 数值先写入文件，再出图
 
     try:
         report["evidence"] = build_evidence(args, media, cuts, dropped_cuts, scan["luma_spikes"], ir=ir)

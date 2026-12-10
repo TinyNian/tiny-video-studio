@@ -855,7 +855,7 @@ def check_hooks(lines: list[str], rate: float = 4.5, voice: Voice | None = None,
             reasons.append(f"命中禁词：{', '.join(dict.fromkeys(banned))}")
         results.append({"hook": h, "chars": n, "est_sec": est, "pass": not reasons, "reasons": reasons})
     return {"candidates": results, "passed": sum(1 for r in results if r["pass"]), "total": len(results),
-            "note": "脚本只查字数、估算时长、禁词；失效条件（fails_when）和好坏由模型对照钩子库判断，由创作者最后拍板。"}
+            "note": "脚本只查字数、估算时长、禁词；失效条件（fails_when）和好坏由模型对照钩子库判断，由创作者最后定。"}
 
 
 # --------------------------------------------------------------------------

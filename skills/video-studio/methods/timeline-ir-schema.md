@@ -1,8 +1,8 @@
 ---
 title: 机读契约：timeline.ir.json 与 timing.json
 type: schema-spec
-version: 3.2
-updated: 2026-12-09
+version: 3.4
+updated: 2026-12-10
 ---
 
 # 机读契约
@@ -89,7 +89,7 @@ python3 ~/.agents/skills/video-studio/scripts/validate_shots.py timeline.ir.json
 | 级别 | 规则 |
 |------|------|
 | ERROR | 缺顶层字段；`fps` 或 `resolution` 不合法；`shots` 为空；镜头缺 `id` 或 `id` 重复；帧区间不合法；首镜不从 0 帧开始；相邻镜头帧区间有缺口或重叠；`render_kind`、`density_tier` 不在允许值内；氛围幕挂了公式、数据卡或文字超限 |
-| ERROR（传了 `--timing`） | `vo_segment_id` 不在 `blocks[].id` 里；取不到总时长；分镜总时长（最后一镜的 `end_frame` 除以 `fps`）与音频总时长相差超过 0.2 秒 |
+| ERROR（传了 `--timing`） | `vo_segment_id` 不在 `blocks[].id` 里；取不到总时长；分镜总时长（最后一镜的 `end_frame` 除以 `fps`）与音频总时长相差超过 0.2 秒；含字幕时 `timing_source` 不是 `"word_aligned"`、字幕含禁止标点、单条字幕超过 16 视觉字、或字幕起止时间非法/越界 |
 | WARN | 镜头数不少于 12 时，时长变异系数低于 0.30，或连续 5 镜时长差都在 15% 以内；相邻两镜 `location`、`camera.size`、`camera.lens_mm` 都相同且后一镜没有 `motif: true` |
 
 0.2 秒、12 字、0.30、15% 这几个数是经验值，没有拿多期数据校准。0.2 秒按第 08 期能通过来定：该期成片的视频流是 6171 帧（205.7 秒），`v3_timing.json` 的 `totalDuration` 是 205.863 秒，相差 0.163 秒。
@@ -104,13 +104,17 @@ python3 ~/.agents/skills/video-studio/scripts/validate_shots.py timeline.ir.json
 
 ## 二、timing.json（配音产出的音频时钟）
 
-由配音步骤（专家 3）产出，分镜以它为准。结构来自实测标杆工程的 `timing.json`，混音与渲染脚本统一读取其中的 `totalDuration`。
+由配音步骤（专家 3）产出，分镜以它为准。结构参考参照工程的 `timing.json`，由配音与混音脚本输出 `totalDuration` 等时间轴字段。
 
 ```json
 {
   "fps": 30,
+  "timing_source": "word_aligned",
   "totalDuration": 15.0,
   "totalFrames": 450,
+  "cues": {
+    "hook_keyword": { "time": 1.12, "frame": 34, "segId": 1 }
+  },
   "blocks": [
     {
       "id": 1,
@@ -119,7 +123,7 @@ python3 ~/.agents/skills/video-studio/scripts/validate_shots.py timeline.ir.json
       "voEnd": 2.65,
       "duration": 2.47,
       "gapAfter": 0.35,
-      "subs": [{ "start": 0.18, "end": 2.65, "text": "示例开场问句？" }]
+      "subs": [{ "start": 0.18, "end": 2.65, "text": "示例开场短问句" }]
     },
     {
       "id": 2,
@@ -140,7 +144,7 @@ python3 ~/.agents/skills/video-studio/scripts/validate_shots.py timeline.ir.json
       "voEnd": 14.2,
       "duration": 5.4,
       "gapAfter": 0.8,
-      "subs": [{ "start": 8.8, "end": 14.2, "text": "示例收尾句" }]
+      "subs": [{ "start": 8.8, "end": 14.2, "text": "示例收尾短句" }]
     }
   ]
 }
@@ -150,10 +154,12 @@ python3 ~/.agents/skills/video-studio/scripts/validate_shots.py timeline.ir.json
 
 | 字段 | 必填 | 说明 |
 |------|------|------|
-| `totalDuration` | 是 | 整条成片音频的总时长，单位秒，大于 0 的数字。第 08 期里它包含旁白、参考文献段和片尾标题，不只是旁白。脚本也接受 `total_duration` 和 `duration`，三个键依次尝试，都取不到就报 ERROR |
+| `totalDuration` | 是 | 整条成片音频的总时长，单位秒，大于 0 的数字。脚本也接受 `total_duration` 和 `duration`，三个键依次尝试，都取不到就报 ERROR |
+| `timing_source` | 有字幕时必填 | 必须为 `"word_aligned"`，表示字幕与分段时间戳来自 TTS 逐字时间戳对齐（如 `align_vo_subtitles.py`），禁止按字数线性估算 |
 | `blocks` | 分镜写了 `vo_segment_id` 时必填 | 数组，一个元素对应一段连续配音 |
 | `blocks[].id` | 同上 | 配音段编号，和分镜里的 `audio.vo_segment_id` 对应，按字符串比较 |
-| `fps`、`totalFrames` | 否 | 第 08 期文件里有，`validate_shots.py` 不读 |
-| `blocks[].title`、`voStart`、`voEnd`、`duration`、`gapAfter`、`subs` | 否 | 第 08 期文件里有，单位秒，`validate_shots.py` 不读 |
+| `blocks[].subs[]` | 推荐必填 | 展示字幕数组（`start`、`end`、`text`）。`validate_shots.py` 强制校验无标点、单行视觉宽度 ≤ 16 字、时间递增且不越界 |
+| `cues` | 推荐 | 关键视觉触发词的精确时间戳与帧号映射，供动效组件直接绑定，禁止手写硬编码帧偏移 |
+| `fps`、`totalFrames`、`blocks[].segments` | 推荐 | 帧率、总帧数与逐段精确起止秒数 |
 
 第 08 期的文件还有 `speechRate`、`narrationEnd`、`refsStart`、`titleStart`、`subtitles`，以及每段的 `wav`、`words`（逐字时间），是那一期配音脚本自己用的，不属于契约。

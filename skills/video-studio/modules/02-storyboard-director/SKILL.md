@@ -7,13 +7,14 @@ description: 视频创作专家2：分镜与动效导演。把定稿脚本和配
 
 ## 职责边界
 
-- 管什么：按项目 `SPEC.md` 落地视觉规范，编排 `timeline.ir.json`，控制全片信息疏密，用 Remotion 实现画面，先出样片再出全片。
+- 管什么：按项目 `SPEC.md` 实现视觉规范，编排 `timeline.ir.json`，控制全片信息疏密，用 Remotion 实现画面，先出样片再出全片。
 - 不管什么：不改脚本里的事实和数字；不绕过 `validate_shots.py`，不跳过专家 4 的质检直接交全片。
 
 ## 一、编排分镜、留快照、预检
 
-1. 先读输入：目标项目的 `SPEC.md`（写法见 `../../methods/project-archive-template.md`）和专家 3 产出的 `timing.json`。分镜依赖 `timing.json`：口播驱动的片子以真实音频时长为准，所以先配音出 `timing.json`，再排分镜；配音重出或改了文案，回来重新预检。`timing.json` 的结构见 `../../methods/timeline-ir-schema.md` 第二节。
-2. 写 `timeline.ir.json`，字段见 `../../methods/timeline-ir-schema.md` 第一节。每镜写清 `render_kind`、`density_tier`（`atmosphere` / `mechanism` / `climax`）、起止帧，以及它对应的配音段 `audio.vo_segment_id`。用户加数据或改局部时，先回到整份 `timeline.ir.json` 重排三档密度，不在单镜上补丁（铁律见入口 `SKILL.md`）。
+1. 先读输入：目标项目的 `SPEC.md`（写法见 `../../methods/project-archive-template.md`）和专家 3 产出的 `timing.json`（必须含 `"timing_source": "word_aligned"` 与关键词 `cues`）。分镜依赖 `timing.json`：口播驱动的片子以真实音频时长为准，所以先配音出 `timing.json`，再排分镜；配音重出或改了文案，回来重新预检。`timing.json` 的结构见 `../../methods/timeline-ir-schema.md` 第二节。
+2. **动工前先出「全稿逐段分镜与真实资产清单」**：对照脚本每一段真实起止秒数，逐段写清画面实现方式、相机衔接方式（优先设计高模型复用率的一镜到底空间运镜，串联相邻多段讲解）、需要高亮的实体部位和真实图例/多形态模型来源。禁止拿张冠李戴的参考图顶替，禁止拿同一张静态渲染图反复覆盖多个核心机理镜，禁止用粗糙 2D 线条假装形体变化。
+3. 写 `timeline.ir.json`，字段见 `../../methods/timeline-ir-schema.md` 第一节。每镜写清 `render_kind`、`density_tier`（`atmosphere` / `mechanism` / `climax`）、起止帧，以及它对应的配音段 `audio.vo_segment_id`。场景内每一个动效、局部高亮和标注切入，**必须直接绑定到 `timing.json` 里对应关键词的真实帧号（`cues`），严禁凭感觉手写固定帧偏移**。用户加数据或改局部时，先回到整份 `timeline.ir.json` 重排三档密度，不在单镜上补丁（「必须遵守的 8 条」见入口 `SKILL.md`）。
 3. 留快照和预检。下面的命令都在视频项目目录下执行：
 
    ```bash
@@ -37,19 +38,20 @@ description: 视频创作专家2：分镜与动效导演。把定稿脚本和配
    python3 ~/.agents/skills/video-studio/scripts/state_snapshot.py rollback --project . --snap pre-refactor
    ```
 
-   回滚前脚本会先把当前现场存成一个自动快照。快照之后新增的文件脚本不会删，只在回滚结束时列出来，要不要删自己决定。`--snap latest` 只指最近一个手动快照，过闸自动存的 validated 快照和回滚前的保护快照不算。手动快照不会被自动清理，自动快照只留最近 30 个。
+   回滚前脚本会先把当前现场存成一个自动快照。快照之后新增的文件脚本不会删，只在回滚结束时列出来，要不要删自己决定。`--snap latest` 只指最近一个手动快照，校验通过时自动存的 validated 快照和回滚前的保护快照不算。手动快照不会被自动清理，自动快照只留最近 30 个。
 
 ## 二、用 Remotion（或项目选定渲染器）实现画面与去 AI 味
 
 - 通用视觉与动效去 AI 味规则按 [visual-and-motion-deai.md](../../methods/visual-and-motion-deai.md) 执行：位移与透明度/镜头拆轨解耦（严禁无参裸调 `spring()`）、阅读期留足静止呼吸且删无动机漂浮、顶层压确定性表面肌理或纯 RGB 物理胶水层消除塑料感、普通图标和数据图优先用成熟库而非手搓简陋 SVG。
 - Remotion 的写法按已挂载的 `remotion-best-practices`、`remotion-markup`、`remotion-captions`、`remotion-render`：`useCurrentFrame()` 下沉到叶子组件，不用 CSS `transition` 和 Tailwind `animate-*`，渲染函数里不用 `Math.random()`，用 `fps` 表达相对时间。
 - 画面做法：遵循项目 `SPEC.md` 锁定的独立视觉风格、语义色码、帧率人格与字号数值，不在单期里换色或串义；默认不用圆角塑料卡片框和左右双栏展板（如项目风格确需特定元素，在 `SPEC.md` 显式写 `allow:` 放行）。
+- **3D 实物资产生成与一镜到底融合（`workrally` + Blender）**：当片中需要真实器物/产品的高精度 3D 拆解、剖面、部件高亮或一镜到底运镜，但无现成 CAD/扫描件时，可调用全局 `workrally` 技能按四步做完：`workrally upload <参考图>` → `asset create` → `generate 3d --asset-id <id> --project-id <项目id> --poly-count 1500000 --poll`（固定 `hunyuan-3d-v3.0`）→ 拉取结果 `.glb` 导入 Blender。导入后必须对单图盲区（如背面、底足、对称度、内腔壁厚）做几何复检与修补，再统一布光、挂部件高亮材质通道或形态键渲染连续运镜；凭据走 `workrally auth login` 或环境变量 `WORKRALLY_API_KEY`，严禁写入脚本或仓库。
 - 动效发僵时加载 `disney-animation-rule-skill`，检查缓动、预备和跟随。3D 粒子等需要预渲染的片段用 `3d-chladni-render` 导出，再嵌入主轨；如项目选用其他异构渲染工具，参考 [visual-style-catalog.md](../../methods/visual-style-catalog.md)。
 - 渲染全片前，建议跑一遍静态自检排雷（默认只出提示返回 0，不限制独立风格；加 `--strict-engineering` 时拦截 `Math.random()` 等确定性渲染错误）：
   ```bash
   python3 ~/.agents/skills/video-studio/scripts/visual_deai_lint.py ./src --spec SPEC.md
   ```
-- 现有组件盖不到的调色、滤镜、粒子或转场，先存快照，再直接写临时脚本或组件，成品过 `qa_gate.py` 即可。临时脚本和组件的登记与收编见专家 0。
+- 现有组件盖不到的调色、滤镜、粒子或转场，先存快照，再直接写临时脚本或组件，成品过 `qa_gate.py` 即可。临时脚本和组件的登记与整理见专家 0。
 - 开场 0.25 秒内画面是否在动，由 `qa_gate.py` 的开场帧条核对，预检不判断。
 
 ## 三、前置止损节奏与交付

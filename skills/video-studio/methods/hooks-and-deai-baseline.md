@@ -9,7 +9,7 @@ updated: 2026-12-09
 
 ## 一、12 种中文视频开场钩子公式（每条带失效条件 `fails_when`）
 
-每次开片由专家 1 起草 5 条候选钩子，写进 `hooks.txt`（每行一条），用 `script_deai_gate.py hook` 做硬检，只查字数、估算时长、禁词三项，逐条给出通过或不通过和原因，不打分、不排名。通过的候选里，由模型对照下表逐条判断 `fails_when`（脚本不查这一项），选出 2 条交创作者拍板。命令和参数见 [01-narrative-script](../modules/01-narrative-script/SKILL.md)。
+每次开片由专家 1 起草 5 条候选钩子，写进 `hooks.txt`（每行一条），用 `script_deai_gate.py hook` 做硬检，只查字数、估算时长、禁词三项，逐条给出通过或不通过和原因，不打分、不排名。通过的候选里，由模型对照下表逐条判断 `fails_when`（脚本不查这一项），选出 2 条交创作者定。命令和参数见 [01-narrative-script](../modules/01-narrative-script/SKILL.md)。
 
 | # | 钩子类型 | 核心句式思路 | 适用场景 | 失效条件（`fails_when`） |
 |---|---|---|---|---|

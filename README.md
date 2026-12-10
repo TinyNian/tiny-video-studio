@@ -9,7 +9,7 @@
 - **薄主控路由 + 6 位按需加载专家**：拆分为立项档案（00）、叙事与去 AI 味脚本（01）、配音与音效（03）、分镜与动效（02）、独立成片质检（04）、发布与复盘（05），按阶段加载 1 到 2 个模块，不塞爆上下文。
 - **文本两阶段去 AI 味**：起稿阶段只守单线因果与红线，成稿后交独立上下文二审配合 `voice.md`（创作者口语档案优先级高于通用规则）与 `script_deai_gate.py`（支持双轨口播/字幕表格、5 轴防改反保真与数字/否定词防删改）。
 - **视觉与动效去 AI 味**：提供 [visual-and-motion-deai.md](./skills/video-studio/methods/visual-and-motion-deai.md) 工程基线（拆轨阻尼配方、混合帧率、表面肌理与纯 RGB 物理胶水层、Pass 1 前置 3 静态锚点帧 + 短样片止损），并附可拓展的 [visual-style-catalog.md](./skills/video-studio/methods/visual-style-catalog.md)（仅作启发参考，项目 `SPEC.md` 永远拥有最高风格定义权）。
-- **8 个零第三方依赖本地 Python 脚本**：把响度、真峰值、黑场/静帧/静音、全片色带与运动包络（`rhythm-barcode.jpg`）、镜内动效轨迹条（`motion-strips/*.jpg`）、渲染前源码自检、状态快照与一键回滚从大模型口头自评里收回来。
+- **9 个零第三方依赖本地 Python 脚本**：把响度、真峰值、黑场/静帧/静音、音画字幕时间轴对齐、全片色带与运动包络（`rhythm-barcode.jpg`）、镜内动效轨迹条（`motion-strips/*.jpg`）、渲染前源码自检、状态快照与一键回滚从大模型口头自评里收回来。
 - **跨题材通用**：项目自己的设定、声线、色板与错题留在各视频项目目录内，通用工作流本身零题材耦合。
 
 ## 仓库结构
@@ -27,7 +27,7 @@ tiny-video-studio/
 │   │   ├── visual-style-catalog.md  # 可拓展风格与开源工具参考库（Reference Only）
 │   │   └── project-archive-template.md
 │   ├── modules/                     # 00–05 六位专项专家模块
-│   ├── scripts/                     # 8 个零第三方依赖本地 Python 脚本
+│   ├── scripts/                     # 9 个零第三方依赖本地 Python 脚本
 │   └── evals/trigger_cases.json     # 触发核对清单
 └── examples/minimal-project/        # 最小可运行示例项目
 ```
@@ -63,6 +63,7 @@ cd tiny-video-studio
 | 提速工具 | `visual_deai_lint.py` | 渲染前静态扫描 `Math.random()`、无 `seed` 噪点、无参默认 `spring()` 与常见 AI 模板套路，支持 `SPEC.md` `allow:` 放行 |
 | 提速工具 | `script_deai_gate.py hook` | 硬检开场钩子字数、估算时长与禁词 |
 | 提速工具 | `package_lint.py` | 多平台标题字数、折叠线截断与标题/封面去复读检查 |
+| 提速工具 | `align_vo_subtitles.py` | 按 TTS 词句时间戳将配音与字幕精准对齐，生成字幕时间轴 |
 | 提速工具 | `retention_align.py` | 将平台留存曲线 CSV 对齐 SRT 字幕，定位掉人台词 |
 | 提速工具 | `sfx_attack.py` | 测量音效起音时间（峰值下 30 dB），换算准确落点时刻 |
 
@@ -83,6 +84,10 @@ python3 ../../skills/video-studio/scripts/state_snapshot.py list --project .
 # 4. 渲染前视觉与动效静态自检（读 SPEC.md allow: 放行）
 python3 ../../skills/video-studio/scripts/visual_deai_lint.py . --spec SPEC.md
 ```
+
+## 相关项目
+
+- [tiny-ui-studio](https://github.com/TinyNian/tiny-ui-studio)：面向 Coding Agent 的轻量 UI/UX 与视觉设计工作流（74 行主规则、按需参考工具箱与真机体检脚本）。
 
 ## License
 
