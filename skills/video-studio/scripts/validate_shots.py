@@ -6,8 +6,10 @@
 
 ERROR（FAIL）：结构缺字段、镜头 ID 重复或缺失、帧区间不连续、首镜不从 0 帧起、render_kind 不在允许值内、
   氛围幕挂了公式或数据卡、vo_segment_id 在 timing.json 里找不到、分镜总时长与音频总时长相差超过 0.2 秒、
-  传了 --timing 却取不到总时长。
-WARN：节奏过于平均、相邻镜头构图重复、单镜过长（未标 long_take）、整片镜头密度过低。只提醒，不影响退出码。
+  传了 --timing 却取不到总时长；镜头没声明画面主体 subject.kind 或值不在允许值内、声明要用素材的镜头
+  素材文件不存在、纯文字镜头的时长占比超过上限（默认 30%）。
+WARN：节奏过于平均、相邻镜头构图重复、单镜过长（未标 long_take）、整片镜头密度过低、重建界面没登记参照截图、
+  项目放宽了纯文字镜头上限。只提醒，不影响退出码。
 开场 0.25 秒内画面是否在动，脚本不判断，由 qa_gate.py 的开场帧条核对。
 
 退出码：0 通过（含 WARN）；1 有 ERROR；2 参数或输入文件有误。`--report-only` 时有 ERROR 也返回 0。
@@ -26,6 +28,11 @@ from typing import Any
 
 VALID_RENDER_KINDS = {"code_motion_remotion", "code_motion"}
 VALID_DENSITY_TIERS = {"atmosphere", "mechanism", "climax"}
+# 画面主体：这一镜画面里主要是什么。前五种必须登记素材文件，渲染前文件要已经在项目里
+SUBJECT_KINDS_NEED_ASSET = {"screen_capture", "generated_image", "generated_video", "footage", "model_3d"}
+SUBJECT_KINDS_NO_ASSET = {"ui_rebuild", "code_graphic", "text_only"}
+VALID_SUBJECT_KINDS = SUBJECT_KINDS_NEED_ASSET | SUBJECT_KINDS_NO_ASSET
+TEXT_ONLY_MAX_RATIO = 0.30  # 纯文字镜头时长占全片的默认上限，经验值，未验证；项目可在 IR 顶层写 text_only_max_ratio 改
 ATMOSPHERE_MAX_TEXT = 12  # 氛围幕文字上限，经验值，未验证
 DRIFT_TOLERANCE_SEC = 0.2  # 分镜总时长与音频总时长的允许误差，经验值；第 08 期成片 205.7 秒对 totalDuration 205.863 秒，相差 0.163 秒
 MAX_SINGLE_SHOT_SEC = 15.0  # 单镜超过该时长且未显式标 long_take:true 时发出警告，防静态图文/PPT 拖镜
@@ -45,6 +52,18 @@ def as_dict(v: Any) -> dict[str, Any]:
     return v if isinstance(v, dict) else {}
 
 
+def subject_assets(subject: dict[str, Any]) -> list[str] | None:
+    """取 subject.asset：一个路径或路径数组。写法不对返回 None，没写返回空列表。"""
+    raw = subject.get("asset")
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        return [raw] if raw.strip() else None
+    if isinstance(raw, list) and raw and all(isinstance(x, str) and x.strip() for x in raw):
+        return list(raw)
+    return None
+
+
 def read_total_duration(timing: dict[str, Any]) -> float | None:
     """从 timing.json 顶层取总时长（秒）；三个键依次尝试，取不到或不是正数返回 None。"""
     for key in DURATION_KEYS:
@@ -54,7 +73,12 @@ def read_total_duration(timing: dict[str, Any]) -> float | None:
     return None
 
 
-def validate(ir: dict[str, Any], timing: dict[str, Any] | None = None) -> dict[str, Any]:
+def validate(
+    ir: dict[str, Any],
+    timing: dict[str, Any] | None = None,
+    base_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """base_dir 是视频项目根目录，subject.asset 的相对路径从这里算；不传则不查素材文件在不在。"""
     errors: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
 
@@ -138,6 +162,8 @@ def validate(ir: dict[str, Any], timing: dict[str, Any] | None = None) -> dict[s
     prev_end: int | None = None
     prev_shot: dict[str, Any] | None = None
     durations_sec: list[float] = []
+    subject_frames: dict[str, int] = {}
+    no_subject_ids: list[str] = []
 
     for idx, s in enumerate(shots):
         if not isinstance(s, dict):
@@ -186,6 +212,30 @@ def validate(ir: dict[str, Any], timing: dict[str, Any] | None = None) -> dict[s
             if isinstance(words, int) and words > ATMOSPHERE_MAX_TEXT:
                 err("atmosphere_text_too_dense", f"氛围幕 max_text_words={words}，超过 {ATMOSPHERE_MAX_TEXT}。", sid)
 
+        subject = as_dict(s.get("subject"))
+        skind = subject.get("kind")
+        if skind in (None, ""):
+            no_subject_ids.append(sid)
+        elif skind not in VALID_SUBJECT_KINDS:
+            err("invalid_subject_kind", f"未知 subject.kind `{skind}`，允许值：{sorted(VALID_SUBJECT_KINDS)}。", sid)
+        else:
+            subject_frames[skind] = subject_frames.get(skind, 0) + (ef - sf)
+            assets = subject_assets(subject)
+            if assets is None:
+                err("invalid_subject_asset", "subject.asset 必须是一个非空路径字符串，或非空的路径数组。", sid)
+            elif skind in SUBJECT_KINDS_NEED_ASSET and not assets:
+                err(
+                    "subject_asset_missing",
+                    f"subject.kind={skind} 的镜头必须在 subject.asset 登记素材文件（相对项目根目录的路径），素材先到位再渲染。",
+                    sid,
+                )
+            elif base_dir is not None:
+                lost = [a for a in assets if not (base_dir / pathlib.Path(a).expanduser()).exists()]
+                if lost:
+                    err("subject_asset_missing", f"登记的素材文件不存在：{'、'.join(lost)}（从 {base_dir} 起算）。", sid)
+            if skind == "ui_rebuild" and assets == []:
+                warn("ui_rebuild_no_ref", "重建界面没有在 subject.asset 登记参照的真实截图，容易凭空编界面；有真实截图就登记上。", sid)
+
         vo_id = as_dict(s.get("audio")).get("vo_segment_id")
         if timing is not None and vo_id is not None and str(vo_id) not in vo_ids:
             err("missing_vo_segment", f"vo_segment_id `{vo_id}` 不在 timing.json 的 blocks 里（现有 id：{sorted(vo_ids) or '无'}）。", sid)
@@ -210,7 +260,35 @@ def validate(ir: dict[str, Any], timing: dict[str, Any] | None = None) -> dict[s
         if drift > DRIFT_TOLERANCE_SEC:
             err("audio_video_duration_drift", f"分镜总时长 {total_video_sec:.3f}s，音频总时长 {audio_total_dur:.3f}s，相差 {drift:.3f}s，超过 {DRIFT_TOLERANCE_SEC}s。")
 
-    # 5. 节奏与镜头密度提醒
+    # 5. 画面主体：每镜都要声明，纯文字镜头的时长占比不能超过上限
+    if no_subject_ids:
+        sample = "、".join(no_subject_ids[:8]) + ("…" if len(no_subject_ids) > 8 else "")
+        err(
+            "missing_subject",
+            f"共 {len(no_subject_ids)} 镜没有声明画面主体（{sample}）。每镜写 `subject.kind`，说明画面里主要是什么，"
+            f"允许值：{sorted(VALID_SUBJECT_KINDS)}。文字是主体的镜头如实写 text_only，不拿线条、进度条和数字充当图形。",
+        )
+    text_max = ir.get("text_only_max_ratio", TEXT_ONLY_MAX_RATIO)
+    if not isinstance(text_max, (int, float)) or isinstance(text_max, bool) or not 0 <= text_max <= 1:
+        err("invalid_text_only_max_ratio", f"`text_only_max_ratio` 必须是 0 到 1 之间的数，当前为 {text_max!r}。")
+        text_max = TEXT_ONLY_MAX_RATIO
+    elif text_max > TEXT_ONLY_MAX_RATIO:
+        warn(
+            "text_only_ratio_relaxed",
+            f"本项目把纯文字镜头的时长上限从默认 {TEXT_ONLY_MAX_RATIO:.0%} 放宽到 {text_max:.0%}；"
+            "这个数要和 SPEC.md「画面主体与素材来源」一致，并且是创作者确认过的。",
+        )
+    total_frames = prev_end or 0
+    subject_mix = {k: round(v / total_frames, 3) for k, v in sorted(subject_frames.items())} if total_frames else {}
+    text_ratio = subject_mix.get("text_only", 0.0)
+    if text_ratio > text_max + 1e-9:
+        err(
+            "text_only_share_too_high",
+            f"纯文字镜头占全片时长 {text_ratio:.0%}，超过上限 {text_max:.0%}。回到分镜给这些镜头配画面主体"
+            "（录屏、真实界面、生成图或视频、实拍、三维、代码图形），不靠改标签过关。",
+        )
+
+    # 6. 节奏与镜头密度提醒
     if total_video_sec >= MIN_TOTAL_FOR_DENSITY_SEC and durations_sec:
         mean_all = sum(durations_sec) / len(durations_sec)
         has_long_take = any(isinstance(s, dict) and s.get("long_take", False) for s in shots)
@@ -243,6 +321,7 @@ def validate(ir: dict[str, Any], timing: dict[str, Any] | None = None) -> dict[s
             "total_frames": prev_end or 0,
             "total_duration_sec": round(total_video_sec, 3),
             "audio_duration_sec": audio_total_dur,
+            "subject_mix": subject_mix,
             "error_count": len(errors),
             "warning_count": len(warnings),
         },
@@ -268,7 +347,7 @@ def main() -> int:
     ap.add_argument("--snapshot", action="store_true", help="没有 ERROR 时存一个自动快照")
     ap.add_argument("--snapshot-label", default="validated", help="自动快照标签，默认 validated")
     ap.add_argument("--snapshot-glob", action="append", default=[], help="随快照保存的源码 glob，可重复")
-    ap.add_argument("--project", type=pathlib.Path, help="视频项目根目录，快照用；默认取 timeline.ir.json 所在目录")
+    ap.add_argument("--project", type=pathlib.Path, help="视频项目根目录，快照和 subject.asset 的相对路径都从这里算；默认取 timeline.ir.json 所在目录")
     ap.add_argument("--report-only", action="store_true", help="有 ERROR 也返回 0（参数或输入文件有误仍返回 2）")
     ap.add_argument("--json", action="store_true", help="输出 JSON")
     args = ap.parse_args()
@@ -280,7 +359,8 @@ def main() -> int:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 2
 
-    res = validate(ir, timing=timing)
+    project_root = args.project or args.ir.resolve().parent
+    res = validate(ir, timing=timing, base_dir=project_root)
 
     if args.snapshot:
         if res["errors"]:
@@ -294,7 +374,7 @@ def main() -> int:
             extra_files = [str(args.ir.resolve())] + ([str(args.timing.resolve())] if args.timing else [])
             try:
                 sn = state_snapshot.save_snapshot(
-                    args.project or args.ir.resolve().parent,
+                    project_root,
                     label=args.snapshot_label,
                     extra_files=extra_files,
                     globs=args.snapshot_glob,
@@ -312,6 +392,9 @@ def main() -> int:
         sm = res["summary"]
         audio = f" | 音频 {sm['audio_duration_sec']}s" if sm["audio_duration_sec"] is not None else ""
         print(f"[{res['status']}] 镜头 {sm['shot_count']} | {sm['total_frames']} 帧 ({sm['total_duration_sec']}s @{sm['fps']}fps){audio} | ERROR={sm['error_count']} WARN={sm['warning_count']}")
+        if sm["subject_mix"]:
+            mix = "，".join(f"{k} {v:.0%}" for k, v in sorted(sm["subject_mix"].items(), key=lambda kv: -kv[1]))
+            print(f"  画面主体时长占比：{mix}")
         for e in res["errors"]:
             print(f"  ERROR ({e['rule']}) {'[' + e['shot_id'] + '] ' if e['shot_id'] else ''}{e['msg']}")
         for w in res["warnings"]:

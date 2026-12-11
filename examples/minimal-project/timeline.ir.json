@@ -10,6 +10,7 @@
       "end_frame": 90,
       "render_kind": "code_motion_remotion",
       "density_tier": "atmosphere",
+      "subject": { "kind": "text_only" },
       "action_from_frame_1": true,
       "audio": { "vo_segment_id": "1" }
     },
@@ -19,6 +20,7 @@
       "end_frame": 270,
       "render_kind": "code_motion_remotion",
       "density_tier": "mechanism",
+      "subject": { "kind": "code_graphic" },
       "audio": { "vo_segment_id": "3" }
     },
     {
@@ -27,6 +29,7 @@
       "end_frame": 360,
       "render_kind": "code_motion_remotion",
       "density_tier": "climax",
+      "subject": { "kind": "code_graphic" },
       "audio": { "vo_segment_id": "4" }
     }
   ]

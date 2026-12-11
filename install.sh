@@ -178,7 +178,7 @@ run_health_check() {
 
   # 3. 可选凭据类工具
   if command -v arkcli >/dev/null 2>&1; then
-    echo "[ok] 可选工具 arkcli（豆包 TTS 字级时间戳）"
+    echo "[ok] 可选工具 arkcli（豆包 TTS 字级时间戳；也可生成图片和视频素材）"
   else
     echo "[info] 未安装 arkcli（豆包 TTS）。若改用其他 TTS，仍需提供字级时间戳配合 align_vo_subtitles.py，避免播音腔与手工估时"
   fi

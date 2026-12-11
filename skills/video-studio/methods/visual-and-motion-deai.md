@@ -1,8 +1,8 @@
 ---
 title: 视觉与动效去 AI 味工程基线
 type: method-baseline
-version: 1.0
-updated: 2026-12-09
+version: 1.1
+updated: 2026-12-11
 ---
 
 # 视觉与动效去 AI 味工程基线
@@ -47,7 +47,7 @@ updated: 2026-12-09
 - **缩放与连续性**：缩放用感知指数插值（Remotion 开启 `output: 'perceptual-scale'`）；用几何匹配、速度匹配和视觉焦点承接（Eye-Trace 偏差 `≤ 25%` 屏宽）替代大多数平庸 `fade`/`slide`；24fps 满幅横摇避开 `1.5–4s` 频闪区（要么 `≥ 7s` 慢摇，要么 `≤ 350ms` 甩镜加动态模糊）；声音 J-Cut 提前 `100–350ms` 进场，视觉重音压在音频瞬态前 `1–2` 帧。
 - **中文阅读静止停留（经验公式）**：
   $$T_{\text{hold}} = \text{clamp}\left(\frac{N_{\text{zh}}}{5.5} + \frac{N_{\text{en\_word}}}{2.5} + T_{\text{visual}},\ 1.0,\ 7.0\right)$$
-  （$T_{\text{visual}}$ 为图形解码基数 `0.6–2.5s`）。单镜留足 `55%–70%` 主体静止可读时间，彻底删除阅读期的无动机 `Math.sin()` 漂浮。
+  （$T_{\text{visual}}$ 为图形解码基数 `0.6–2.5s`）。文字和标注留足 `55%–70%` 静止可读时间，彻底删除阅读期的无动机 `Math.sin()` 漂浮。可读时间里静止的是文字和标注；录屏、视频、机制动画和相机可以继续推进，整镜入场后全部停住就是上面说的「前冲后死」。
 
 ### 4. 混合帧率（Mixed Framerate）
 - 需要手作感或纸媒/手绘风格时：相机推拉保持 `24/30fps` 拍一顺滑，手绘圈注、箭头、贴纸压到 **`12fps` 拍二**（沸腾线 Boiling Line 用 3 个固定确定性种子按 `6–8fps` 循环，**只作用于圈注轮廓，正文严禁沸腾**）。
@@ -72,5 +72,5 @@ updated: 2026-12-09
 
 视觉和动效返工成本远高于改文字，采用两阶段前置漏斗：
 1. **Stage 0 基因锁死**：立项时在项目 `SPEC.md` 写明风格定义（可完全原创，也可参考 [visual-style-catalog.md](./visual-style-catalog.md) 混搭）、色板白名单、帧率人格、阻尼配方与 BANNED 清单。
-2. **Pass 1 低成本锚点一审（写全片前必过）**：先只出 **3 张静态核心帧**（`atmosphere / mechanism / climax` 各 1 张，确认后锁进项目 `anchors/` 目录）+ **1 段 `10–15s` 动效短样片**（专验进出场同质化、过冲、停顿与质感），通过后再扩全片代码。
-3. **Pass 2 渲染前静态自检 + 成片独立验收**：渲染前跑 `visual_deai_lint.py` 排雷；成片渲染后跑 `qa_gate.py` 出 `rhythm-barcode.jpg` 与 `motion-strips/*.jpg`，连同 `anchors/` 基准帧交给干净上下文审片人按 12 条可证伪事实清单裁决（见 `modules/04-visual-qa-inspector/SKILL.md`）。
+2. **Pass 1 低成本锚点一审（写全片前必过）**：先只出 **3 张静态核心帧**（`atmosphere / mechanism / climax` 各 1 张，确认后锁进项目 `anchors/` 目录）+ **1 段 `10–15s` 动效短样片**（专验进出场同质化、过冲、停顿与质感），锚点帧和短样片用真实素材做，不用占位图；通过后再扩全片代码。
+3. **Pass 2 渲染前静态自检 + 成片独立验收**：渲染前跑 `visual_deai_lint.py` 排雷；成片渲染后跑 `qa_gate.py` 出 `rhythm-barcode.jpg` 与 `motion-strips/*.jpg`，连同 `anchors/` 基准帧交给干净上下文审片人按必查清单裁决（见 `modules/04-visual-qa-inspector/SKILL.md`）。
