@@ -46,9 +46,11 @@ description: 视频创作专家2：分镜与动效导演。把定稿脚本和配
 - Remotion 的写法按已挂载的 `remotion-best-practices`、`remotion-markup`、`remotion-captions`、`remotion-render`：`useCurrentFrame()` 下沉到叶子组件，不用 CSS `transition` 和 Tailwind `animate-*`，渲染函数里不用 `Math.random()`，用 `fps` 表达相对时间。
 - 画面做法：遵循项目 `SPEC.md` 锁定的独立视觉风格、语义色码、帧率人格与字号数值，不在单期里换色或串义；默认不用圆角塑料卡片框、直角纯白边框文字卡和左右双栏展板，严禁用 2%–3% 缓慢缩放配进度条应付静帧检测（如项目风格确需特定元素，在 `SPEC.md` 显式写 `allow:` 放行）。写法参考仓库 `examples/minimal-project/SampleScene.tsx`（含确定性纸纹肌理、Cue 驱动切换、拆轨阻尼与零标点气口字幕）。
 - 画面主体从哪来（按项目 `SPEC.md` 的「画面主体与素材来源」选，不必每种都用）：
-  - 录屏和真实界面：讲软件操作、工作流程的段落，真的操作一遍录下来，或截真实界面；片中用推近、跟随光标和局部放大带观众看重点。界面不方便直接露出时用代码照截图重建（`ui_rebuild`），内容仍取自真实操作的结果，不编造输出。
+  - 录屏和真实界面：讲软件操作、工作流程的段落，有人能录屏时真的操作一遍录下来，或截真实界面；片中用推近、跟随光标和局部放大带观众看重点。
+  - 重建界面操作（`ui_rebuild`）：要全程不经人手一次出片，或界面不方便直接露出时，用代码把整段界面操作重建出来。做成连续的操作过程，不做成静态截图：光标移到哪、点了什么、文字逐字输入、回复逐段输出、列表滚动、窗口切换，每一步绑定口播关键词的帧号，镜头跟着操作点推近和平移。界面的布局、文案和输出内容取自真实操作的结果或真实截图，不编造产品没有的功能和输出；参照的截图或操作记录登记在 `subject.asset`。
+  - 流程和协议图解：讲一件事怎么一步步发生（谁把什么交给谁、先后顺序、每一步的输入和输出）时，用代码画成会动的图解，节点、连线和传递的内容随口播依次出现和变化，算 `code_graphic`。只把步骤名排成一列文字的，算 `text_only`。
   - 生成图和生成视频：情境、人物处境、比喻和氛围镜头可以用生图、生视频工具做（本机有 `arkcli` 时用 `arkcli +gen --modality image` 或 `--modality video`，其他工具同理）。全片用同一套风格提示词和参考图锁住画风；单条生成视频只取 1.5 到 2.5 秒，去油腻光和漂移感的做法见 [visual-and-motion-deai.md](../../methods/visual-and-motion-deai.md) 第三节。
-  - 代码图形：机制、流程和数据用代码画成会动的图形，图表和图标用成熟库，可选工具见 [visual-style-catalog.md](../../methods/visual-style-catalog.md) 第二节。
+  - 代码图形：机制、结构和数据用代码画成会动的图形，图表和图标用成熟库，可选工具见 [visual-style-catalog.md](../../methods/visual-style-catalog.md) 第二节。
   - 三维：见下一条。
 - 文字和标注的阅读停留期间，画面主体不用跟着停：录屏继续操作、机制图继续演变、相机继续推进都可以。整镜入场后全部停住，再加缓慢缩放，就是 `visual-and-motion-deai.md` 里说的「前冲后死」。
 - **3D 实物资产生成与一镜到底融合（`workrally` + Blender）**：当片中需要真实器物/产品的高精度 3D 拆解、剖面、部件高亮或一镜到底运镜，但无现成 CAD/扫描件时，可调用全局 `workrally` 技能按四步做完：`workrally upload <参考图>` → `asset create` → `generate 3d --asset-id <id> --project-id <项目id> --poly-count 1500000 --poll`（固定 `hunyuan-3d-v3.0`）→ 拉取结果 `.glb` 导入 Blender。导入后必须对单图盲区（如背面、底足、对称度、内腔壁厚）做几何复检与修补，再统一布光、挂部件高亮材质通道或形态键渲染连续运镜；凭据走 `workrally auth login` 或环境变量 `WORKRALLY_API_KEY`，严禁写入脚本或仓库。

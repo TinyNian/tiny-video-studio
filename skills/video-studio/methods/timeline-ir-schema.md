@@ -99,7 +99,7 @@ python3 ~/.agents/skills/video-studio/scripts/validate_shots.py timeline.ir.json
 | `generated_video` | AI 生成的视频片段 | 是 |
 | `footage` | 实拍、档案影像或照片 | 是 |
 | `model_3d` | 三维模型文件，或预渲染好的三维片段 | 是 |
-| `ui_rebuild` | 用代码照真实界面重建的产品界面 | 否，有参照截图就登记 |
+| `ui_rebuild` | 用代码照真实界面重建的产品界面和操作过程（光标、输入、输出、滚动） | 否，有参照截图或操作记录就登记 |
 | `code_graphic` | 代码画出来的图形：机制示意、图表、地图、粒子、程序化三维等，图形是主体，文字只做标注 | 否 |
 | `text_only` | 文字是主体：大字、金句、标题、清单、文字卡。文字旁边加了细线、进度条、数字跳动或色块，仍然算这一类 | 否 |
 
@@ -115,7 +115,7 @@ python3 ~/.agents/skills/video-studio/scripts/validate_shots.py timeline.ir.json
 |------|------|
 | ERROR | 缺顶层字段；`fps` 或 `resolution` 不合法；`shots` 为空；镜头缺 `id` 或 `id` 重复；帧区间不合法；首镜不从 0 帧开始；相邻镜头帧区间有缺口或重叠；`render_kind`、`density_tier` 不在允许值内；氛围幕挂了公式、数据卡或文字超限；有镜头没写 `subject.kind` 或值不在允许值内；要登记素材的类型没写 `subject.asset`，或登记的文件不存在；纯文字镜头时长占比超过上限；`text_only_max_ratio` 不是 0 到 1 的数 |
 | ERROR（传了 `--timing`） | `vo_segment_id` 不在 `blocks[].id` 里；取不到总时长；分镜总时长（最后一镜的 `end_frame` 除以 `fps`）与音频总时长相差超过 0.2 秒；含字幕时 `timing_source` 不是 `"word_aligned"`、字幕含禁止标点、单条字幕超过 16 视觉字、或字幕起止时间非法/越界 |
-| WARN | 镜头数不少于 12 时，时长变异系数低于 0.30，或连续 5 镜时长差都在 15% 以内；相邻两镜 `location`、`camera.size`、`camera.lens_mm` 都相同且后一镜没有 `motif: true`；`ui_rebuild` 镜头没登记参照截图；项目把 `text_only_max_ratio` 调到了 0.30 以上 |
+| WARN | 镜头数不少于 12 时，时长变异系数低于 0.30，或连续 5 镜时长差都在 15% 以内；相邻两镜 `location`、`camera.size`、`camera.lens_mm` 都相同且后一镜没有 `motif: true`；`ui_rebuild` 镜头没登记参照截图或操作记录；项目把 `text_only_max_ratio` 调到了 0.30 以上 |
 
 预检结果里有一行「画面主体时长占比」，列出各类型占全片时长的比例，出样片前把这一行给创作者看。
 

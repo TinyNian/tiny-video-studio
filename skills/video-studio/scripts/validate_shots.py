@@ -8,7 +8,7 @@ ERROR（FAIL）：结构缺字段、镜头 ID 重复或缺失、帧区间不连�
   氛围幕挂了公式或数据卡、vo_segment_id 在 timing.json 里找不到、分镜总时长与音频总时长相差超过 0.2 秒、
   传了 --timing 却取不到总时长；镜头没声明画面主体 subject.kind 或值不在允许值内、声明要用素材的镜头
   素材文件不存在、纯文字镜头的时长占比超过上限（默认 30%）。
-WARN：节奏过于平均、相邻镜头构图重复、单镜过长（未标 long_take）、整片镜头密度过低、重建界面没登记参照截图、
+WARN：节奏过于平均、相邻镜头构图重复、单镜过长（未标 long_take）、整片镜头密度过低、重建界面没登记参照截图或操作记录、
   项目放宽了纯文字镜头上限。只提醒，不影响退出码。
 开场 0.25 秒内画面是否在动，脚本不判断，由 qa_gate.py 的开场帧条核对。
 
@@ -234,7 +234,7 @@ def validate(
                 if lost:
                     err("subject_asset_missing", f"登记的素材文件不存在：{'、'.join(lost)}（从 {base_dir} 起算）。", sid)
             if skind == "ui_rebuild" and assets == []:
-                warn("ui_rebuild_no_ref", "重建界面没有在 subject.asset 登记参照的真实截图，容易凭空编界面；有真实截图就登记上。", sid)
+                warn("ui_rebuild_no_ref", "重建界面没有在 subject.asset 登记参照的真实截图或操作记录，容易凭空编界面；有就登记上。", sid)
 
         vo_id = as_dict(s.get("audio")).get("vo_segment_id")
         if timing is not None and vo_id is not None and str(vo_id) not in vo_ids:
