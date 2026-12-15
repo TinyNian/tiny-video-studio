@@ -2,17 +2,16 @@
 title: 可拓展视觉风格与开源渲染参考图谱（Reference Only）
 type: style-catalog
 version: 1.1
-updated: 2026-12-10
+updated: 2026-12-15
 ---
 
-# 可拓展视觉风格与开源渲染参考图谱
+# 视觉风格和渲染工具
 
-> **重要定位（必读）**：本文件只是一份**启发灵感、拓宽视野的参考素材库，绝不是固定倾向或封闭枚举**。
-> 任何项目（无论是独创世界观的系列科普、产品发布片、品牌短片还是个人实验片）都完全可以在项目自己的 `SPEC.md` 中自由定义独立视觉风格、或跨流派自由混搭，绝不因为「不在下表中」就被限制或裁减。发现新的好风格或开源工作流，随时往本文追加即可。
+按主体、叙事和交付环境选择参考。用真实素材试拍，优先沿用已有样张和项目约定。
 
 ---
 
-## 一、10 种高辨识度参考风格速查（防滑回默认模板）
+## 一、风格参考
 
 | 编号 | 参考流派 | 帧率与运动人格 | 核心材质与视觉密码 | 常见适配题材（非限制） | 参考开源栈 |
 |---|---|---|---|---|---|
@@ -29,18 +28,11 @@ updated: 2026-12-10
 
 ---
 
-## 二、可插拔开源视觉工作流候选（2026-12-09 GitHub 实测核验）
+## 二、渲染工具
 
-依托现有 `timing.json` + `timeline.ir.json` 的时间与叙事解耦，各项目可在不改动核心流程的前提下按需选用下列开源项目（下表明确区分**本机现状**与**按需候选**，未实测安装的不当作默认依赖）：
+选型前确认安装情况、许可、输入输出格式和帧率。按项目时钟试合成，确认工具确实可用。
 
-### 本机已具备或零安装可用
-- **Remotion**（`remotion-dev/remotion`，现役主力）：配合已挂载的 5 个 `remotion-*` 技能，推荐按需补装官方 `@remotion/paths`、`@remotion/layout-utils`、`@remotion/noise`。
-- **FFmpeg 8.1.2 + `ffmpeg-skill`**（本机已装）：可直接执行纯 RGB 物理胶水层（红橙 Halation + `rgbashift` + 动态颗粒 + 暗角）、12fps 拍二抽帧、`siti`/`signalstats` 视觉节律扫描。
-- **GSAP**（`greensock/GSAP`，全插件免费，本机已挂 `gsap` 技能）：`SplitText`、`MorphSVG`、`Flip`、`DrawSVG` 均免费可用。
-- **Blender + `workrally` CLI（`hunyuan-3d-v3.0`，本机已装）**：支持用单张高清参考图通过 CLI 直接生成最高 150 万面 PBR 网格并导入 Blender 补盲区、做部件高亮通道、形态键对比与一镜到底 3D 运镜。
-- **本地动效/特效技能**（已安装）：`disney-animation-rule-skill`、`3d-chladni-render`、`fisheye-motion`、`printed-curtain-render`、`light-spotlight-render`、`remotion-code-motion-explainer`。
-
-### 按需选用的高价值外部候选（实测核验，未预装）
+### 可选工具
 
 | 项目 | 协议 | 解决什么视觉痛点 |
 |---|---|---|
@@ -56,14 +48,5 @@ updated: 2026-12-10
 | [siddharthvaddem/openscreen](https://github.com/siddharthvaddem/openscreen) + [charmbracelet/vhs](https://github.com/charmbracelet/vhs) | MIT | 电影感产品录屏与 `.tape` 脚本确定性终端录像 |
 | [Remocn/remocn](https://github.com/Remocn/remocn) | MIT | 900+ Remotion 组件与逐帧静态审片参考 |
 
-### 实测排雷（选型注意）
-- `OpenMontageInc/OpenMontage`：AGPL-3.0 强传染协议，仅参考公共档案馆素材检索思路，不拷源码进商业工程。
-- `antiboredom/p5.riso`：Anti-Capitalist License 非标准商用协议，不直接商用。
-- `theatre-js/theatre`（停更至 2024-08）与 `shikijs/shiki-magic-move`（2026-06 归档）：新项目不绑定。
-- 网传 `FastBlend` / `ComfyUI-ColoristHalation` / `Deflicker` 仓库均已 404；原 `agx-emulsion` 已更名为 `andreavolpato/spektrafilm`。
-
----
-
-## 三、如何扩展本参考库
-
-当某个新项目跑出了一套高辨识度的原创风格（并经真片验证），可在项目收尾时经彻底去题材化抽象，按上方表格字段补充为新的一行参考条目，但始终保持「可选参考、项目自决」的定位。
+### 使用前检查
+核实所选项目的维护状态、许可证和商用条件。先用一段测试素材检查渲染与合成兼容性，再决定是否作为依赖。

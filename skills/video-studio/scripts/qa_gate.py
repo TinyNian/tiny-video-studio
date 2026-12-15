@@ -53,12 +53,12 @@ from typing import Any
 # ---------------------------------------------------------------------------
 # 阈值
 # ---------------------------------------------------------------------------
-LUFS_TARGET = -18.0       # 综合响度目标（第 08 期混音按 -18.0 LUFS 校准，其他平台未验证）
+LUFS_TARGET = -18.0       # 默认综合响度目标，按交付规格调整
 LUFS_TOL = 1.0
 TRUE_PEAK_MAX_DBTP = -1.0  # 真峰值高于此值判失败，量不到也判失败
 AV_DRIFT_MAX_SEC = 0.15    # 音视频流时长偏差上限
 
-# 以下三条是经验值，未对照平台或行业文档；第 08 期成片实测：最长黑段 0.33 秒，最长静帧 2.47 秒，无静音段。
+# 黑场、静帧和静音的默认检查阈值，单位为秒。
 BLACK_FAIL_SEC = 1.0       # 黑场达到这个时长判失败，更短的只记警告
 BLACK_DETECT_SEC = 0.1
 FREEZE_FAIL_SEC = 3.0      # 静帧达到这个时长判失败
@@ -75,7 +75,7 @@ MOTION_L1_AVG_FAIL = 0.80
 
 # 亮度突变（闪帧）：缩到 160 宽后逐帧取亮度均值（0 到 255）。某一帧比前一帧跳变不小于 LUMA_JUMP，
 # 并且在 LUMA_MAX_FRAMES 帧之内回到跳变前那一帧的 ±LUMA_RETURN 以内，记一处。三个值是经验值，没有出处。
-# 只记警告：第 08 期成片在 149.97 到 158.67 秒有几段 0.10 到 0.33 秒的有意暗闪，判 FAIL 会让它过不了。
+# 短时亮度跳变仅提示复核，保留有意闪切。
 LUMA_JUMP = 40.0
 LUMA_RETURN = 15.0
 LUMA_MAX_FRAMES = 3
@@ -110,10 +110,8 @@ PLATFORM_SAFE_ZONES = {
 PIX_FMT_OK = {"yuv420p"}
 PIX_FMT_WARN = {"yuvj420p"}  # 全范围的 8 位 4:2:0，ffprobe 对 yuv420p + full range 的叫法；记警告，不判失败
 
-
 class InputError(Exception):
     """参数或输入文件有误，退出码 2。"""
-
 
 # ---------------------------------------------------------------------------
 # 基础
@@ -125,10 +123,8 @@ def sha256_file(path: pathlib.Path) -> str:
             h.update(chunk)
     return h.hexdigest()
 
-
 def fmt_span(a: float, b: float) -> str:
     return f"{a:.2f}-{b:.2f}s"
-
 
 def probe_media(path: pathlib.Path) -> dict[str, Any]:
     try:
@@ -154,6 +150,13 @@ def probe_media(path: pathlib.Path) -> dict[str, Any]:
         except (TypeError, ValueError):
             return 0.0
 
+    def start(stream):
+        try:
+            t = float(stream["start_time"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        return t if math.isfinite(t) else None
+
     v_dur, a_dur = dur(v), dur(a)
     fps = 0.0
     if v:
@@ -165,6 +168,8 @@ def probe_media(path: pathlib.Path) -> dict[str, Any]:
     container = float(fmt.get("duration", 0) or 0)
     return {
         "duration_sec": round(container, 3),
+        "video_start_sec": start(v),
+        "audio_start_sec": start(a),
         "video_duration_sec": round(v_dur, 3),
         "audio_duration_sec": round(a_dur, 3),
         "av_drift_sec": round(abs(v_dur - a_dur), 3) if (v and a) else None,
@@ -177,6 +182,17 @@ def probe_media(path: pathlib.Path) -> dict[str, Any]:
         "size_mb": round(path.stat().st_size / (1024 * 1024), 2),
     }
 
+def stream_offset_warning(media):
+    """流的起点与流长度是两回事。只提示可见的时间轴错位，不能据此推断声画内容是否同步。"""
+    video, audio = media.get("video_start_sec"), media.get("audio_start_sec")
+    fps = media["fps"]
+    if video is None or audio is None or fps <= 0:
+        return None
+    delay = audio - video
+    if abs(delay) * fps < 1:
+        return None
+    return (f"音频流比视频流{'晚' if delay > 0 else '早'}开始 {abs(delay):.3f}s（约 {abs(delay)*fps:.1f} 帧）。"
+            "核对导出起点和实际发音，刻意错开时保留原安排。")
 
 def measure_audio_ebur128(path: pathlib.Path) -> dict[str, Any]:
     res = subprocess.run(
@@ -194,7 +210,6 @@ def measure_audio_ebur128(path: pathlib.Path) -> dict[str, Any]:
         "integrated_lufs": float(m_i[-1]) if m_i else None,
         "true_peak_dbtp": peak,
     }
-
 
 # ---------------------------------------------------------------------------
 # 内容缺陷：内建扫描 + 上游 check.py
@@ -229,19 +244,38 @@ def detect_luma_spikes(samples: list[tuple[float, float]], fps: float) -> list[d
             i += 1
     return spikes
 
+def frame_clock(samples, fps):
+    """比较显示顺序与时间戳。片头的整体平移另查音画起点。"""
+    if not samples or not fps or fps <= 0:
+        return None
+    origin = samples[0][0]
+    first = None
+    worst = 0
+    peak = 0.
+    for i, (pts, _) in enumerate(samples):
+        offset = (pts-origin) * fps - i
+        if abs(offset) > abs(peak):
+            worst, peak = i, offset
+        if first is None and abs(offset) > .5 + fps * 1e-6:
+            first = i
+    return {"fps": fps, "first_mismatch": first, "peak_frame": worst,
+            "peak_offset_frames": round(peak, 4)}
 
-def builtin_scan(path: pathlib.Path, has_audio: bool, total_dur: float, fps: float) -> dict[str, Any]:
+def builtin_scan(path: pathlib.Path, has_audio: bool, total_dur: float, fps: float,
+                 timeline_fps=None) -> dict[str, Any]:
     """一次解码扫描黑场、静帧、静音和亮度突变，返回带时间的段。"""
     vf = (f"blackdetect=d={BLACK_DETECT_SEC}:pix_th=0.10,freezedetect=n=-60dB:d={FREEZE_DETECT_SEC},"
-          "scale=160:-2,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-")
+          "scale=160:-2,signalstats,settb=AVTB,metadata=print:key=lavfi.signalstats.YAVG:file=-")
     cmd = ["ffmpeg", "-hide_banner", "-nostats", "-nostdin", "-i", str(path), "-vf", vf]
     if has_audio:
         cmd += ["-af", f"silencedetect=n={SILENCE_NOISE_DB}dB:d={SILENCE_DETECT_SEC}"]
     cmd += ["-f", "null", "-"]
     p = subprocess.run(cmd, capture_output=True, text=True)
     err = p.stderr
-    luma = [(float(t), float(y)) for t, y in re.findall(
-        r"pts_time:(-?[\d.]+)\s*\n\s*lavfi\.signalstats\.YAVG=([\d.]+)", p.stdout)]
+    number = r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
+    # 统一到微秒时基。长片的 pts_time 仅保留有限有效位，不能用它判断是否差半帧。
+    luma = [(int(pts) / 1_000_000, float(y)) for pts, y in re.findall(
+        rf"\bpts:\s*(-?\d+)\s+pts_time:\s*\S+\s*\n\s*lavfi\.signalstats\.YAVG={number}", p.stdout)]
 
     black = [
         {"start": float(a), "end": float(b), "duration": float(c)}
@@ -269,10 +303,10 @@ def builtin_scan(path: pathlib.Path, has_audio: bool, total_dur: float, fps: flo
         silence.append({"start": max(0.0, s), "end": e, "duration": d})
 
     return {"black": black, "frozen": frozen, "silence": silence,
+            "frame_clock": frame_clock(luma, timeline_fps or fps),
             "luma_frames_read": len(luma), "luma_spikes": detect_luma_spikes(luma, fps),
             "ffmpeg_returncode": p.returncode,
             "ffmpeg_stderr_tail": err.strip().splitlines()[-1][:200] if p.returncode != 0 and err.strip() else None}
-
 
 def find_ffmpeg_skill() -> tuple[pathlib.Path | None, list[str]]:
     notes: list[str] = []
@@ -286,7 +320,6 @@ def find_ffmpeg_skill() -> tuple[pathlib.Path | None, list[str]]:
     if (d / "scripts" / "check.py").is_file():
         return d, notes
     return None, notes
-
 
 def skill_identity(skill_dir: pathlib.Path) -> dict[str, Any]:
     info: dict[str, Any] = {"dir": str(skill_dir), "commit": None, "version": None}
@@ -302,7 +335,6 @@ def skill_identity(skill_dir: pathlib.Path) -> dict[str, Any]:
     except (OSError, ValueError):
         pass
     return info
-
 
 def run_upstream_check(skill_dir: pathlib.Path, video: pathlib.Path) -> dict[str, Any]:
     """跑 check.py --content --json，解析 checks 数组。解析失败写进 parse_error，由调用方转成警告。"""
@@ -341,7 +373,6 @@ def run_upstream_check(skill_dir: pathlib.Path, video: pathlib.Path) -> dict[str
     ]
     return out
 
-
 # ---------------------------------------------------------------------------
 # IR
 # ---------------------------------------------------------------------------
@@ -356,8 +387,8 @@ def load_ir(path: pathlib.Path) -> dict[str, Any]:
         raise InputError(f"--ir 里没有 shots 列表：{path}")
     return ir
 
-
-def check_against_ir(ir: dict[str, Any], media: dict[str, Any], fails: list[str], warns: list[str]) -> dict[str, Any]:
+def check_against_ir(ir: dict[str, Any], media: dict[str, Any], fails: list[str], warns: list[str],
+                     decoded_frames: int | None = None) -> dict[str, Any]:
     info: dict[str, Any] = {"fps": ir.get("fps"), "resolution": ir.get("resolution")}
     try:
         ir_fps = float(ir["fps"])
@@ -375,14 +406,20 @@ def check_against_ir(ir: dict[str, Any], media: dict[str, Any], fails: list[str]
             fails.append(f"分辨率 {media['width']}×{media['height']} 与 IR 的 resolution {w}×{h} 不一致")
     except (KeyError, TypeError, ValueError, IndexError):
         warns.append("IR 里没有可用的 resolution，分辨率没和 IR 对照")
+    if decoded_frames is not None:
+        shots = ir.get("shots")
+        expected = shots[-1].get("end_frame") if shots and isinstance(shots[-1], dict) else None
+        if type(expected) is not int or expected <= 0:
+            warns.append("分镜缺少有效的末镜 end_frame，未核对交付帧数")
+        elif decoded_frames != expected:
+            fails.append(f"逐帧扫描得到 {decoded_frames} 帧，分镜要求 {expected} 帧。"
+                         "核对样片与正片版本、导出范围和解码日志。")
     return info
-
 
 # ---------------------------------------------------------------------------
 # 证据图
 # ---------------------------------------------------------------------------
 _PILLOW_WARNED = False
-
 
 def _overlay_label_pillow(img_path: pathlib.Path, label: str) -> bool:
     """用 Pillow 在单帧左上角写时间码（本机 ffmpeg 没有 drawtext）。没装 Pillow 返回 False。"""
@@ -399,7 +436,6 @@ def _overlay_label_pillow(img_path: pathlib.Path, label: str) -> bool:
         im.save(img_path)
     return True
 
-
 def _label(img_path: pathlib.Path, label: str, errors: list[str]) -> None:
     global _PILLOW_WARNED
     try:
@@ -411,16 +447,25 @@ def _label(img_path: pathlib.Path, label: str, errors: list[str]) -> None:
         _PILLOW_WARNED = True
         errors.append("没装 Pillow，证据图没有时间码标注（pip install pillow）")
 
-
 def _ffmpeg(args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", *args], capture_output=True, text=True)
 
+def frame_time(t: float, fps: float) -> float:
+    """按最近显示帧标注实际采样时刻。"""
+    return round(round(t * fps) / fps, 6) if fps > 0 else t
 
-def extract_frame(video: pathlib.Path, t: float, out_png: pathlib.Path, width: int) -> bool:
+def frame_seek(t: float, fps: float) -> str:
+    # -ss 返回不早于目标时刻的首帧。从相邻两帧的中点开始，兼容时钟检查允许的帧内偏差。
+    start = (round(t * fps) - .5) / fps if fps > 0 else t
+    return f"{max(0., start):.9f}"
+
+def extract_frame(video: pathlib.Path, t: float, out_png: pathlib.Path, width: int,
+                  fps: float | None = None) -> bool:
     out_png.unlink(missing_ok=True)
-    p = _ffmpeg(["-ss", f"{t:.3f}", "-i", str(video), "-frames:v", "1", "-vf", f"scale={width}:-2", str(out_png)])
+    if fps is None:
+        fps = probe_media(video)["fps"]
+    p = _ffmpeg(["-ss", frame_seek(t, fps), "-i", str(video), "-frames:v", "1", "-vf", f"scale={width}:-2", str(out_png)])
     return p.returncode == 0 and out_png.exists() and out_png.stat().st_size > 0
-
 
 def tile_images(frames: list[pathlib.Path], out_path: pathlib.Path, cols: int, padding: int, margin: int, bg: str) -> None:
     rows = (len(frames) + cols - 1) // cols
@@ -436,7 +481,6 @@ def tile_images(frames: list[pathlib.Path], out_path: pathlib.Path, cols: int, p
     if p.returncode != 0 or not out_path.exists():
         raise RuntimeError(f"拼图失败：{p.stderr.strip()[-200:]}")
 
-
 def build_contact_sheet(video: pathlib.Path, out_path: pathlib.Path, vdur: float, fps: float,
                         errors: list[str]) -> dict[str, Any]:
     """约每 10 秒一帧，最少 12 帧，最多 48 帧。时刻按视频流时长算，末帧留 2 帧余量。抽不到的帧跳过并记录。"""
@@ -444,7 +488,7 @@ def build_contact_sheet(video: pathlib.Path, out_path: pathlib.Path, vdur: float
     margin = 2.0 / fps if fps > 0 else 0.07
     last_t = max(0.0, vdur - margin)
     first_t = min(0.25, last_t)
-    times = [round(first_t + (last_t - first_t) * i / (count - 1), 3) for i in range(count)]
+    times = [frame_time(first_t + (last_t - first_t) * i / (count - 1), fps) for i in range(count)]
     cols = 4 if count <= 24 else 6
     kept: list[pathlib.Path] = []
     used: list[float] = []
@@ -452,7 +496,7 @@ def build_contact_sheet(video: pathlib.Path, out_path: pathlib.Path, vdur: float
     with tempfile.TemporaryDirectory() as td:
         for i, ts in enumerate(times):
             fp = pathlib.Path(td) / f"f_{i:02d}.png"
-            if not extract_frame(video, ts, fp, CONTACT_FRAME_WIDTH):
+            if not extract_frame(video, ts, fp, CONTACT_FRAME_WIDTH, fps):
                 skipped.append({"t": ts, "reason": "抽不到帧"})
                 continue
             _label(fp, f"t={ts:.2f}s", errors)
@@ -463,20 +507,19 @@ def build_contact_sheet(video: pathlib.Path, out_path: pathlib.Path, vdur: float
         tile_images(kept, out_path, cols, 6, 8, "0x111318")
     return {"path": str(out_path), "frames": len(used), "timestamps": used, "skipped": skipped}
 
-
 def build_opening_strip(video: pathlib.Path, out_path: pathlib.Path, vdur: float, fps: float,
                         errors: list[str]) -> dict[str, Any]:
     """开场 0 到 1 秒的 6 帧条（0、0.2、0.4、0.6、0.8、1.0 秒）。"""
     margin = 2.0 / fps if fps > 0 else 0.07
     limit = max(0.0, vdur - margin)
-    times = [round(min(i * 0.2, limit), 3) for i in range(6)]
+    times = [frame_time(min(i * 0.2, limit), fps) for i in range(6)]
     kept: list[pathlib.Path] = []
     used: list[float] = []
     skipped: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory() as td:
         for i, ts in enumerate(times):
             fp = pathlib.Path(td) / f"o_{i}.png"
-            if not extract_frame(video, ts, fp, OPENING_FRAME_WIDTH):
+            if not extract_frame(video, ts, fp, OPENING_FRAME_WIDTH, fps):
                 skipped.append({"t": ts, "reason": "抽不到帧"})
                 continue
             _label(fp, f"t={ts:.2f}s", errors)
@@ -487,13 +530,12 @@ def build_opening_strip(video: pathlib.Path, out_path: pathlib.Path, vdur: float
         tile_images(kept, out_path, 6, 2, 0, "0x111318")
     return {"path": str(out_path), "timestamps": used, "skipped": skipped}
 
-
 def build_mobile_sheet(video: pathlib.Path, out_path: pathlib.Path, vdur: float, fps: float,
                        platform: str, vertical: bool) -> dict[str, Any]:
     """360px 宽的 4 帧拼图。竖屏成片叠加平台界面遮挡红框（经验值），横屏成片不画红框。"""
     margin = 2.0 / fps if fps > 0 else 0.07
     pts = [min(0.25, vdur * 0.1), vdur * 0.28, vdur * 0.58, max(0.0, vdur - 1.5)]
-    pts = [round(min(t, max(0.0, vdur - margin)), 3) for t in pts]
+    pts = [frame_time(min(t, max(0.0, vdur - margin)), fps) for t in pts]
     vf = "scale=360:-2"
     if vertical:
         top, bot, left, right = PLATFORM_SAFE_ZONES.get(platform, PLATFORM_SAFE_ZONES["douyin"])
@@ -509,7 +551,7 @@ def build_mobile_sheet(video: pathlib.Path, out_path: pathlib.Path, vdur: float,
         for i, ts in enumerate(pts):
             fp = pathlib.Path(td) / f"m_{i}.png"
             fp.unlink(missing_ok=True)
-            p = _ffmpeg(["-ss", f"{ts:.3f}", "-i", str(video), "-frames:v", "1", "-vf", vf, str(fp)])
+            p = _ffmpeg(["-ss", frame_seek(ts, fps), "-i", str(video), "-frames:v", "1", "-vf", vf, str(fp)])
             if p.returncode == 0 and fp.exists() and fp.stat().st_size > 0:
                 kept.append(fp)
             else:
@@ -520,17 +562,16 @@ def build_mobile_sheet(video: pathlib.Path, out_path: pathlib.Path, vdur: float,
     return {"path": str(out_path), "timestamps": pts, "skipped": skipped,
             "safe_zone": "红框比例为经验值，未对照平台文档" if vertical else None}
 
-
 def build_cut_strip(video: pathlib.Path, out_path: pathlib.Path, cut_frame: int, fps: float,
                     has_audio: bool, errors: list[str], marker: str = "CUT") -> dict[str, Any]:
     """切点前 3 帧加后 3 帧的连续帧条，下面接同一时间窗的音频波形（红线对着 cut_frame）。
     闪帧条复用它，cut_frame 传闪帧的第一帧，marker 传 FLASH。"""
     n = CUT_FRAMES_EACH_SIDE * 2
     first = cut_frame - CUT_FRAMES_EACH_SIDE
-    start = max(0.0, (first - 0.25) / fps)   # 比 first 帧早 1/4 帧，保证输出的第一张就是 first 帧
+    start = frame_seek(first / fps, fps)
     with tempfile.TemporaryDirectory() as td:
         tdir = pathlib.Path(td)
-        p = _ffmpeg(["-ss", f"{start:.4f}", "-i", str(video), "-frames:v", str(n),
+        p = _ffmpeg(["-ss", start, "-i", str(video), "-fps_mode", "passthrough", "-frames:v", str(n),
                      "-vf", f"scale={CUT_FRAME_WIDTH}:-2", str(tdir / "c_%d.png")])
         frames = sorted(tdir.glob("c_*.png"), key=lambda x: int(x.stem.split("_")[1]))
         if p.returncode != 0 or not frames:
@@ -561,12 +602,10 @@ def build_cut_strip(video: pathlib.Path, out_path: pathlib.Path, cut_frame: int,
             raise RuntimeError(f"切点条合成失败：{v.stderr.strip()[-160:]}")
     return {"frames": len(frames), "audio": True}
 
-
 def _to_jpg(src: pathlib.Path, dst: pathlib.Path) -> None:
     p = _ffmpeg(["-i", str(src), "-frames:v", "1", "-q:v", "3", str(dst)])
     if p.returncode != 0 or not dst.exists():
         raise RuntimeError(f"转 jpg 失败：{p.stderr.strip()[-160:]}")
-
 
 def pick_cuts(cuts: list[dict[str, Any]], limit: int = CUT_STRIP_MAX) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """全量出图；超过 limit 个时均匀抽 limit 个，返回 (出图的, 跳过的)。"""
@@ -575,7 +614,6 @@ def pick_cuts(cuts: list[dict[str, Any]], limit: int = CUT_STRIP_MAX) -> tuple[l
         return cuts, []
     keep = {round(i * (n - 1) / (limit - 1)) for i in range(limit)}
     return [c for i, c in enumerate(cuts) if i in keep], [c for i, c in enumerate(cuts) if i not in keep]
-
 
 def collect_cuts(args: argparse.Namespace, ir: dict[str, Any] | None, media: dict[str, Any], vdur: float) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """返回 (可出图的切点, 越界被丢掉的切点)。切点按秒存，出图时再换成视频帧号。"""
@@ -598,7 +636,7 @@ def collect_cuts(args: argparse.Namespace, ir: dict[str, Any] | None, media: dic
                 continue
     good: dict[int, dict[str, Any]] = {}
     dropped: list[dict[str, Any]] = []
-    total_frames = int(vdur * fps) if fps else 0
+    total_frames = round(vdur * fps) if fps else 0
     for sec, sid in sorted(raw):
         frame = round(sec * fps) if fps else 0
         item = {"frame": frame, "sec": round(frame / fps, 3) if fps else sec, "shot": sid}
@@ -608,7 +646,6 @@ def collect_cuts(args: argparse.Namespace, ir: dict[str, Any] | None, media: dic
             good[frame] = item
     return [good[k] for k in sorted(good)], dropped
 
-
 def build_rhythm_barcode(
     video: pathlib.Path,
     out_path: pathlib.Path,
@@ -616,7 +653,7 @@ def build_rhythm_barcode(
     cuts: list[dict[str, Any]],
     ir: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """生成三轨视觉节律总览图 rhythm-barcode.jpg（不判 FAIL，仅作诊断与审片证据）：
+    """生成三轨视觉节律总览图 rhythm-barcode.jpg，运动数据同时供高静止检查使用：
       - 上轨（120px）：全片 Movie Barcode 色带，每采样点压为 1 列，一眼看色板一致度与串色；
       - 中轨（120px）：基于相邻采样帧 L1 像素差的运动强度曲线（0–100），看“前冲后死”与节律起伏；
       - 下轨（46px）：时间刻度、切点红线与可选 IR density_tier 色条。
@@ -650,12 +687,12 @@ def build_rhythm_barcode(
     # 提取每帧 1×sh 平均色柱 + 计算相邻帧 L1 运动强度
     cols_rgb: list[bytes] = []
     diffs: list[float] = [0.0]
-    prev_small: list[int] | None = None
+    prev_small: bytes | None = None
     for idx in range(n_frames):
         base = idx * frame_bytes
         col = bytearray(sh * 3)
-        # 每隔 12 行抽 10 行做快速 L1 帧差，毫秒级零依赖
-        cur_small: list[int] = []
+        # 色带按行压缩。运动比较保留缩略帧的空间位置，否则横移会在行平均时抵消。
+        cur_small = raw[base:base + frame_bytes]
         for y in range(sh):
             row_off = base + y * sw * 3
             r_sum = g_sum = b_sum = 0
@@ -667,8 +704,6 @@ def build_rhythm_barcode(
             col[y * 3] = r_sum // sw
             col[y * 3 + 1] = g_sum // sw
             col[y * 3 + 2] = b_sum // sw
-            if y % 12 == 0:
-                cur_small.extend((r_sum // sw, g_sum // sw, b_sum // sw))
         cols_rgb.append(bytes(col))
         if prev_small is not None:
             l1 = sum(abs(a - b) for a, b in zip(cur_small, prev_small)) / len(cur_small)
@@ -745,9 +780,12 @@ def build_rhythm_barcode(
         "motion_l1_avg": avg_diff,
         "motion_l1_max": round(peak_diff, 2),
         "calm_ratio": low_motion_ratio,
-        "note": "上轨全片色带，中轨帧间运动包络，下轨切点与密度层；片长 >= 15s 且同时满足 calm_ratio >= 0.90 与 motion_l1_avg < 0.80 时默认判 FAIL",
+        "note": "上轨按行取平均色，中轨比较相邻的 16×120 缩略帧对应像素，下轨标切点与密度。片长 >= 15s 且同时满足 calm_ratio >= 0.90 与 motion_l1_avg < 0.80 时默认判 FAIL",
     }
 
+def file_label(shot_id: str) -> str:
+    """只用于输出文件名，索引仍保留原始镜头名。"""
+    return re.sub(r"[^\w.-]+", "_", shot_id)[:48]
 
 def build_motion_strips(
     video: pathlib.Path,
@@ -794,16 +832,16 @@ def build_motion_strips(
     mdir = out_dir / "motion-strips"
     mdir.mkdir(exist_ok=True)
     for i, (start_t, label_id) in enumerate(windows, 1):
-        out_jpg = mdir / f"motion_{i:02d}_{label_id}_{start_t:.2f}s.jpg"
+        out_jpg = mdir / f"motion_{i:02d}_{file_label(label_id)}_{start_t:.2f}s.jpg"
         kept: list[pathlib.Path] = []
         used: list[float] = []
         try:
             with tempfile.TemporaryDirectory() as td:
                 for k in range(MOTION_STRIP_FRAMES):
-                    ts = round(min(vdur - margin, start_t + k * MOTION_STRIP_STEP_SEC), 3)
+                    ts = frame_time(min(vdur - margin, start_t + k * MOTION_STRIP_STEP_SEC), fps)
                     fp = pathlib.Path(td) / f"ms_{k}.png"
-                    if extract_frame(video, ts, fp, MOTION_FRAME_WIDTH):
-                        _label(fp, f"{label_id} +{k*MOTION_STRIP_STEP_SEC:.2f}s ({ts:.2f}s)", errors)
+                    if extract_frame(video, ts, fp, MOTION_FRAME_WIDTH, fps):
+                        _label(fp, f"{label_id} f{round(ts*fps)} ({ts:.3f}s)", errors)
                         kept.append(fp)
                         used.append(ts)
                 if kept:
@@ -818,6 +856,36 @@ def build_motion_strips(
         "note": f"每段按 {MOTION_STRIP_STEP_SEC}s 等间隔抽 {MOTION_STRIP_FRAMES} 帧，供审片人核查单镜进出场、错峰与停顿",
     }
 
+def interval_strips(video, out, scan, fps, errors):
+    """把低亮度或长静止区间放回上下文。检测到大片暗色时，画面里仍可能有标题或图线。"""
+    events = [dict(s, kind=key) for key, threshold in (("black", BLACK_FAIL_SEC), ("frozen", FREEZE_FAIL_SEC))
+              for s in scan[key] if s["duration"] >= threshold]
+    chosen, skipped = pick_cuts(sorted(events, key=lambda s: s["start"]))
+    result = {"shown": [], "skipped": [dict(s, reason="按时间分布抽样") for s in skipped]}
+    last = scan["luma_frames_read"] - 1
+    for idx, event in enumerate(chosen, 1):
+        try:
+            if fps <= 0 or last < 0 or (scan.get("frame_clock") or {}).get("first_mismatch") is not None:
+                raise ValueError("无法用固定帧率定位，按报告秒数复核原片")
+            start = round(event["start"] * fps)
+            end = round(event["end"] * fps)
+            positions = sorted({max(0, min(last, i)) for i in (start-1, (start+end)//2, end+1)})
+            dest = out / "interval-strips" / f"{idx:02d}-{event['kind']}-{start}.jpg"
+            dest.parent.mkdir(exist_ok=True)
+            with tempfile.TemporaryDirectory() as folder:
+                images = []
+                for frame in positions:
+                    path = pathlib.Path(folder) / f"{frame}.png"
+                    if not extract_frame(video, frame/fps, path, CONTACT_FRAME_WIDTH, fps):
+                        raise RuntimeError(f"抽不到第 {frame} 帧")
+                    _label(path, f"f{frame}  {frame/fps:.3f}s", errors)
+                    images.append(path)
+                tile_images(images, dest, len(images), 4, 4, "0x111318")
+            result["shown"].append(dict(event, path=str(dest), frames=positions))
+        except (OSError, ValueError, RuntimeError) as exc:
+            errors.append(f"{event['kind']} {event['start']:.3f}s 区间复核图：{exc}")
+            result["skipped"].append(dict(event, reason=str(exc)))
+    return result
 
 def build_evidence(args: argparse.Namespace, media: dict[str, Any], cuts: list[dict[str, Any]],
                    dropped_cuts: list[dict[str, Any]], spikes: list[dict[str, Any]],
@@ -856,7 +924,7 @@ def build_evidence(args: argparse.Namespace, media: dict[str, Any], cuts: list[d
             skipped += [{**c, "reason": "目录建不了"} for c in shown]
             shown = []
         for i, c in enumerate(shown, 1):
-            sid = f"_{c['shot']}" if c.get("shot") else ""
+            sid = f"_{file_label(str(c['shot']))}" if c.get("shot") else ""
             sp = sdir / f"cut_{i:02d}{sid}_f{c['frame']}_{c['sec']:.2f}s.jpg"
             try:
                 info = build_cut_strip(args.video, sp, c["frame"], fps, media["has_audio"], errors)
@@ -873,7 +941,7 @@ def build_evidence(args: argparse.Namespace, media: dict[str, Any], cuts: list[d
     }
 
     # 亮度突变：每处出前 3 帧加后 3 帧；最多 FLASH_STRIP_MAX 张，超过的取亮度跳变最大的，其余记进 skipped
-    total_frames = int(vdur * fps) if fps else 0
+    total_frames = round(vdur * fps) if fps else 0
     in_range = [s for s in spikes if CUT_FRAMES_EACH_SIDE <= s["frame"] <= total_frames - CUT_FRAMES_EACH_SIDE]
     dropped_flash = [{**s, "reason": "离片头片尾不足 3 帧"} for s in spikes if s not in in_range]
     ranked = sorted(in_range, key=lambda s: -abs(s["delta"]))
@@ -915,13 +983,14 @@ def build_evidence(args: argparse.Namespace, media: dict[str, Any], cuts: list[d
         errors.append(f"动效轨迹条失败：{type(e).__name__}: {e}")
     return ev
 
-
 # ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
 def write_report(report: dict[str, Any], path: pathlib.Path) -> None:
-    path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        stage = pathlib.Path(tmp) / path.name
+        stage.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        stage.replace(path)
 
 def judge_content(scan: dict[str, Any], upstream: dict[str, Any] | None, has_audio: bool,
                   fails: list[str], warns: list[str]) -> None:
@@ -969,7 +1038,6 @@ def judge_content(scan: dict[str, Any], upstream: dict[str, Any] | None, has_aud
         if r["status"] == "FAIL" and r["check"] not in UPSTREAM_ROWS:
             fails.append(f"ffmpeg-skill {r['check']} 为 FAIL：{r['value']}")
 
-
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="video-studio 成片质检：数值硬检查加审片证据图。退出码 0 通过，1 有 FAIL，2 参数或输入有误。")
@@ -979,7 +1047,7 @@ def main() -> int:
                     help="只用于竖屏成片的安全区红框（经验值，未对照平台文档）")
     ap.add_argument("--target-lufs", type=float, default=LUFS_TARGET)
     ap.add_argument("--lufs-tol", type=float, default=LUFS_TOL)
-    ap.add_argument("--ir", type=pathlib.Path, help="timeline.ir.json：取切点，并对照 fps 和 resolution")
+    ap.add_argument("--ir", type=pathlib.Path, help="使用同版分镜取切点，核对帧率、分辨率和实际帧数")
     ap.add_argument("--cuts", type=str, help="手动指定切点秒数，逗号分隔，如 3.5,12.2")
     ap.add_argument("--allow-high-calm", action="store_true",
                     help="放行高静止占比（calm_ratio >= 0.90 且 motion_l1_avg < 0.80 仅记警告不判 FAIL）")
@@ -993,14 +1061,19 @@ def main() -> int:
         print(f"错误：{e}", file=sys.stderr)
         return 2
 
-
 def run(args: argparse.Namespace) -> int:
     if not args.video.is_file():
         raise InputError(f"找不到视频文件：{args.video}")
     ir = load_ir(args.ir) if args.ir else None
+    source_digest = sha256_file(args.video)
     media = probe_media(args.video)  # 读不了会抛 InputError
     args.out_dir.mkdir(parents=True, exist_ok=True)
     vdur = media["video_duration_sec"] or media["duration_sec"]
+    cuts, dropped_cuts = collect_cuts(args, ir, media, vdur)
+    rep_path = args.out_dir / "qa_report.json"
+    # 完整扫描可能耗时数分钟。复用目录时，先保证中断后不会留下上一版的 PASS。
+    write_report({"status": "INCOMPLETE", "video": str(args.video), "sha256": source_digest,
+                  "media": media, "evidence": {"status": "pending"}}, rep_path)
 
     fails: list[str] = []
     warns: list[str] = []
@@ -1010,7 +1083,15 @@ def run(args: argparse.Namespace) -> int:
         audio = measure_audio_ebur128(args.video)
 
     # 内容缺陷：内建扫描每次都跑，装了 ffmpeg-skill 再加一路，取并集
-    scan = builtin_scan(args.video, media["has_audio"], vdur, media["fps"])
+    clock_fps = ir.get("fps") if ir else None
+    if type(clock_fps) not in (int, float) or not math.isfinite(clock_fps) or clock_fps <= 0:
+        clock_fps = None
+    scan = builtin_scan(args.video, media["has_audio"], vdur, media["fps"], timeline_fps=clock_fps)
+    clock = scan.get("frame_clock")
+    if clock and clock["first_mismatch"] is not None:
+        target = fails if clock_fps else warns
+        target.append(f"显示时间相对首帧按 {clock['fps']} fps 换算，第 {clock['first_mismatch']} 帧起出现超过半帧的偏差。"
+                      f"第 {clock['peak_frame']} 帧偏差最大，约 {clock['peak_offset_frames']:+.3f} 帧。核对变帧率与分镜时钟。")
     skill_dir, skill_notes = find_ffmpeg_skill()
     warns += skill_notes
     upstream = run_upstream_check(skill_dir, args.video) if skill_dir else None
@@ -1018,6 +1099,9 @@ def run(args: argparse.Namespace) -> int:
     # 数值检查
     if media["width"] == 0 or media["height"] == 0:
         fails.append("无有效视频流")
+    offset = stream_offset_warning(media)
+    if offset:
+        warns.append(offset)
     if media["av_drift_sec"] is not None and media["av_drift_sec"] > AV_DRIFT_MAX_SEC:
         fails.append(f"音画时长偏差 {media['av_drift_sec']}s 超过 {AV_DRIFT_MAX_SEC}s")
     if not media["has_audio"]:
@@ -1037,18 +1121,16 @@ def run(args: argparse.Namespace) -> int:
         warns.append(f"像素格式是 {pf}（全范围 8 位 4:2:0），多数播放器能放；要和 yuv420p 完全一致需转成 tv 范围")
     elif pf not in PIX_FMT_OK:
         fails.append(f"像素格式 {pf}，应为 yuv420p")
-    ir_info = check_against_ir(ir, media, fails, warns) if ir else None
+    ir_info = check_against_ir(ir, media, fails, warns, decoded_frames=scan["luma_frames_read"]) if ir else None
 
     judge_content(scan, upstream, media["has_audio"], fails, warns)
-
-    cuts, dropped_cuts = collect_cuts(args, ir, media, vdur)
 
     report: dict[str, Any] = {
         # 证据图还没出，先写 INCOMPLETE（数值已有失败项则是 FAIL）；出完图再改成 PASS 或 FAIL。
         # 这样出图阶段被杀掉时，留在磁盘上的报告不会是 PASS。
         "status": "FAIL" if fails else "INCOMPLETE",
         "video": str(args.video),
-        "sha256": sha256_file(args.video),
+        "sha256": source_digest,
         "media": media,
         "audio": audio,
         "thresholds": {
@@ -1057,7 +1139,7 @@ def run(args: argparse.Namespace) -> int:
             "black_fail_sec": BLACK_FAIL_SEC, "freeze_fail_sec": FREEZE_FAIL_SEC, "silence_fail_sec": SILENCE_FAIL_SEC,
             "calm_ratio_warn": CALM_RATIO_WARN, "calm_ratio_fail": CALM_RATIO_FAIL,
             "motion_l1_avg_fail": MOTION_L1_AVG_FAIL, "allow_high_calm": args.allow_high_calm,
-            "note": "黑场、静帧、静音三个阈值用第 08 期成片校过；高静止伪动效阈值防靠微缩放绕过静帧检测",
+            "note": "黑场、静帧和静音按持续时间判断。静止占比与相邻帧差结合使用，需回看实际内容。",
         },
         "ir_check": ir_info,
         "content_defects": {
@@ -1068,7 +1150,6 @@ def run(args: argparse.Namespace) -> int:
         "warnings": warns,
         "evidence": {"status": "pending"},
     }
-    rep_path = args.out_dir / "qa_report.json"
     write_report(report, rep_path)  # 数值先写入文件，再出图
 
     try:
@@ -1076,6 +1157,12 @@ def run(args: argparse.Namespace) -> int:
     except Exception as e:  # 兜底：出图整体崩了也保住已写好的数值报告
         report["evidence"] = {"errors": [f"出图整体失败：{type(e).__name__}: {e}"]}
     ev = report["evidence"]
+    if any(s["duration"] >= BLACK_FAIL_SEC for s in scan["black"]):
+        warns.append("黑场按低亮度像素占比检测。请看区间复核图，核对暗底标题、图表和实际缺帧，保留原检查结论。")
+    if scan["black"] or scan["frozen"]:
+        strips = interval_strips(args.video, args.out_dir, scan, media["fps"], ev.setdefault("errors", []))
+        if strips["shown"] or strips["skipped"]:
+            ev["interval_strips"] = strips
     for err in ev.get("errors", []):
         warns.append(f"证据图：{err}")
     # 联系表和开场条是审片人必看的图，缺一张就没法审，记 FAIL；切点条、手机端拼图、闪帧条失败只是警告
@@ -1104,6 +1191,8 @@ def run(args: argparse.Namespace) -> int:
                     f"全片静止占比偏高（calm_ratio={calm:.3f}，motion_l1_avg={avg_m:.2f}），请对照 rhythm-barcode.jpg 与 motion-strips 核查节奏是否呆板"
                 )
 
+    if not args.video.is_file() or sha256_file(args.video) != source_digest:
+        fails.append("质检期间视频文件已被替换或移除，数值和抽帧可能来自不同版本，请用确定的文件重查")
     report["status"] = "FAIL" if fails else "PASS"
     write_report(report, rep_path)
 
@@ -1118,6 +1207,8 @@ def run(args: argparse.Namespace) -> int:
         for w in warns:
             print(f"  WARN: {w}")
         ev = report["evidence"]
+        if "interval_strips" in ev:
+            print(f"  区间复核图 {len(ev['interval_strips']['shown'])} 张，位置见报告 evidence.interval_strips")
         if "cut_strips" in ev:
             cs = ev.get("contact_sheet", {}).get("frames", 0)
             ms = len(ev.get("motion_strips", {}).get("shown", []))
@@ -1125,7 +1216,6 @@ def run(args: argparse.Namespace) -> int:
             print(f"  证据图：联系表 {cs} 帧；切点条 {len(ev['cut_strips']['shown'])}/{ev['cut_strips']['total_cuts']} 个；"
                   f"闪帧条 {len(ev['flash_strips']['shown'])}/{ev['flash_strips']['total']} 个；节奏色带 {rb}；动效轨迹条 {ms} 段")
     return 1 if (fails and not args.report_only) else 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

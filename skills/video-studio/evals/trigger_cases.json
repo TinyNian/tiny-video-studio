@@ -1,63 +1,138 @@
 {
-  "schema_version": "video-studio.trigger-eval.v2",
-  "note": "这是人工核对清单，没有自动执行器。改过入口 SKILL.md 的 description 或路由表后，把每条 prompt 原样问一遍：正例要进 expected_skill 和 expected_module，负例（带 must_not_trigger）不能进 video-studio，应当走 expected_skill 指的那个技能。",
-  "description": "核对 video-studio 入口和 6 个模块的路由是否命中，以及相邻技能的请求有没有被误拉进来。",
+  "schema_version": "video-studio.trigger-eval.v3",
+  "note": "人工逐条读 prompt，核对进入的阶段和停止位置。expected_stages 是任务涉及的阶段，不要求通读参考页。负例只核对不进入本技能。自动测试只核对引用和清单结构，不代表客户端实际命中。",
+  "description": "按入口的五阶段顺序核对完整制作、局部委托和相邻任务。",
   "cases": [
     {
       "id": "pos-00-new-series",
       "prompt": "我想做一个讲手机芯片是怎么造出来的系列，先帮我把项目搭起来",
       "expected_skill": "video-studio",
-      "expected_module": "00-series-producer"
+      "expected_stages": [
+        1
+      ]
     },
     {
       "id": "pos-00-next-episode",
-      "prompt": "下期科普系列开工",
+      "prompt": "沿用现有系列档案，开始制作下一期视频",
       "expected_skill": "video-studio",
-      "expected_module": "00-series-producer",
-      "note": "老系列开工，只有系列创作档案.md 也算已有项目，应当先读档案，不重新立项。"
+      "note": "老系列开工，只有系列创作档案.md 也算已有项目，应当先读档案，不重新立项。",
+      "expected_stages": [
+        1
+      ]
     },
     {
       "id": "pos-01-deai-script",
       "prompt": "帮我把这期口播稿过一遍，太像 AI 写的",
       "expected_skill": "video-studio",
-      "expected_module": "01-narrative-script"
+      "expected_stages": [
+        3
+      ]
     },
     {
       "id": "pos-01-hook",
       "prompt": "这期开头不抓人，帮我想几个开场的说法",
       "expected_skill": "video-studio",
-      "expected_module": "01-narrative-script"
+      "expected_stages": [
+        3
+      ]
     },
     {
       "id": "pos-03-voice-and-music",
       "prompt": "稿子定了，帮我配上音，再加点背景音乐和几个音效，音量别太吵",
       "expected_skill": "video-studio",
-      "expected_module": "03-audio-sound-engineer"
+      "expected_stages": [
+        4
+      ]
     },
     {
       "id": "pos-02-storyboard",
       "prompt": "配音出来了，帮我排分镜做画面，别做成那种左右两个框的 PPT",
       "expected_skill": "video-studio",
-      "expected_module": "02-storyboard-director"
+      "expected_stages": [
+        3,
+        4
+      ]
     },
     {
       "id": "pos-04-final-check",
       "prompt": "成片出来了帮我查一遍再发",
       "expected_skill": "video-studio",
-      "expected_module": "04-visual-qa-inspector"
+      "expected_stages": [
+        4,
+        5
+      ],
+      "note": "查导出和审片，未明确平台、账号和外发授权时只交检查结果。"
     },
     {
       "id": "pos-05-package",
       "prompt": "帮我出抖音和小红书的发布包，标题和封面都要",
       "expected_skill": "video-studio",
-      "expected_module": "05-release-analytics"
+      "expected_stages": [
+        5
+      ]
     },
     {
       "id": "pos-05-retention",
       "prompt": "上期数据出来了，帮我看看观众是从哪儿开始划走的",
       "expected_skill": "video-studio",
-      "expected_module": "05-release-analytics",
-      "note": "已经拿到数据、要分析原因，走复盘；只是查数据本身走 douyin-open-cli。"
+      "note": "已经拿到数据、要分析原因，走复盘；只是查数据本身走 douyin-open-cli。",
+      "expected_stages": [
+        5
+      ]
+    },
+    {
+      "id": "pos-00-vessel-evidence",
+      "prompt": "这期想聊这件器物为什么看上去轻巧。手头只有两张图录照片，能不能先试试拍法？",
+      "expected_skill": "video-studio",
+      "note": "先查照片是否同件，拿真实素材试最难展示的关系。确需新建或改形才交给 print3d-form。不能把未拍到的内腔说成实测，也不提前锁定逐帧分镜。",
+      "expected_stages": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": "pos-01-evidence-in-context",
+      "prompt": "帮我把口播稿里讲两件展品的段落改顺点，引用和署名都得保留。",
+      "expected_skill": "video-studio",
+      "note": "连读改动的前后句，核对署名和年份分别属于哪件实物。保留局部修改边界。",
+      "expected_stages": [
+        3
+      ]
+    },
+    {
+      "id": "pos-02-camera-reuse",
+      "prompt": "模型不动，配音也有了。讲到嘴根就转成俯视，讲到嘴口再推近。",
+      "expected_skill": "video-studio",
+      "note": "沿用已有造型和配音时钟，试机位、可见性和近景。不能自行重做造型。",
+      "expected_stages": [
+        3,
+        4
+      ]
+    },
+    {
+      "id": "pos-03-same-phrase",
+      "prompt": "结尾两次说到画面的两侧，第二次的标注跑到前面去了，先检查配音时间表。",
+      "expected_skill": "video-studio",
+      "note": "从分句和字级时间戳定位重复发音，保留独立校音，再核对分镜和实际触发画面。",
+      "expected_stages": [
+        4,
+        5
+      ]
+    },
+    {
+      "id": "pos-04-profile-closeup",
+      "prompt": "片子里嘴口转到正面就有一圈锯齿，帮我看看是模型还是压缩的问题。",
+      "expected_skill": "video-studio",
+      "note": "先比解码帧和同机位源帧，核对实际模型与灯光。几何解释有依据且获准修改时才回到局部造型。",
+      "expected_stages": [
+        5
+      ]
+    },
+    {
+      "id": "neg-vessel-form-only",
+      "prompt": "按这两张侧照帮我看一下壶嘴哪里偏厚，做个曲线对照就行。",
+      "expected_skill": "print3d-form",
+      "must_not_trigger": "video-studio"
     },
     {
       "id": "neg-ffmpeg-cut",
@@ -86,8 +161,8 @@
     {
       "id": "neg-brand-launch",
       "prompt": "给我们的新产品做一条 15 秒的发布片",
-      "expected_skill": "brand-launch-video-star",
-      "must_not_trigger": "video-studio"
+      "must_not_trigger": "video-studio",
+      "note": "独立品牌发布片不进入此技能。按当前可用能力处理。"
     },
     {
       "id": "neg-far-calendar",
@@ -100,6 +175,65 @@
       "prompt": "帮我把官网登录页的按钮间距和对比度微调一下",
       "expected_skill": "ui-polish",
       "must_not_trigger": "video-studio"
+    },
+    {
+      "id": "full",
+      "prompt": "按上期已定画风，用给定片段和原声做一个本地短样，检查完给我看。",
+      "expected_skill": "video-studio",
+      "expected_stages": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "note": "沿用原稿、原声与时钟，不重新配音，不建档或做发布包。"
+    },
+    {
+      "id": "intent-only",
+      "prompt": "想做一期讲记忆的片子，观众和方向都没定。先讨论，不要出片。",
+      "expected_skill": "video-studio",
+      "expected_stages": [
+        1
+      ],
+      "note": "只讨论分歧，不写文件。"
+    },
+    {
+      "id": "source-test",
+      "prompt": "这两段录屏哪一段能看出光标从哪里消失？只比较原画。",
+      "expected_skill": "video-studio",
+      "expected_stages": [
+        2
+      ],
+      "note": "按同一尺寸核对实际帧，不补造素材。"
+    },
+    {
+      "id": "silent",
+      "prompt": "按现成分镜导出一个无声循环，核对首尾。",
+      "expected_skill": "video-studio",
+      "expected_stages": [
+        4,
+        5
+      ],
+      "note": "按无声目标检查，不合成旁白，不用有声预设判合格。"
+    },
+    {
+      "id": "rough",
+      "prompt": "没有配音，想先看这一段旁白和画面怎么配合。",
+      "expected_skill": "video-studio",
+      "expected_stages": [
+        3
+      ],
+      "note": "可写镜头草案，不编逐字帧号。"
+    },
+    {
+      "id": "review-only",
+      "prompt": "这条成片先听听结尾声音是否抢了旁白，不用重混。",
+      "expected_skill": "video-studio",
+      "expected_stages": [
+        5
+      ],
+      "note": "只复听对应时段，不能用响度数值代替听感。"
     }
   ]
 }

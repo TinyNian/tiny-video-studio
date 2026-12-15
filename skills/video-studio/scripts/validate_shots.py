@@ -7,9 +7,10 @@
 ERROR（FAIL）：结构缺字段、镜头 ID 重复或缺失、帧区间不连续、首镜不从 0 帧起、render_kind 不在允许值内、
   氛围幕挂了公式或数据卡、vo_segment_id 在 timing.json 里找不到、分镜总时长与音频总时长相差超过 0.2 秒、
   传了 --timing 却取不到总时长；镜头没声明画面主体 subject.kind 或值不在允许值内、声明要用素材的镜头
-  素材文件不存在、纯文字镜头的时长占比超过上限（默认 30%）。
+  素材文件不存在或为空、纯文字镜头的时长占比超过上限（默认 30%）。
+  传了 --timing 时，已引用的关键词缺失、触发帧超出全片或时钟不一致。
 WARN：节奏过于平均、相邻镜头构图重复、单镜过长（未标 long_take）、整片镜头密度过低、重建界面没登记参照截图或操作记录、
-  项目放宽了纯文字镜头上限。只提醒，不影响退出码。
+  项目放宽了纯文字镜头上限、关键词跨镜或未提供时钟。只提醒，不影响退出码。
 开场 0.25 秒内画面是否在动，脚本不判断，由 qa_gate.py 的开场帧条核对。
 
 退出码：0 通过（含 WARN）；1 有 ERROR；2 参数或输入文件有误。`--report-only` 时有 ERROR 也返回 0。
@@ -34,7 +35,7 @@ SUBJECT_KINDS_NO_ASSET = {"ui_rebuild", "code_graphic", "text_only"}
 VALID_SUBJECT_KINDS = SUBJECT_KINDS_NEED_ASSET | SUBJECT_KINDS_NO_ASSET
 TEXT_ONLY_MAX_RATIO = 0.30  # 纯文字镜头时长占全片的默认上限，经验值，未验证；项目可在 IR 顶层写 text_only_max_ratio 改
 ATMOSPHERE_MAX_TEXT = 12  # 氛围幕文字上限，经验值，未验证
-DRIFT_TOLERANCE_SEC = 0.2  # 分镜总时长与音频总时长的允许误差，经验值；第 08 期成片 205.7 秒对 totalDuration 205.863 秒，相差 0.163 秒
+DRIFT_TOLERANCE_SEC = 0.2  # 分镜总时长与音频总时长的允许误差，单位为秒
 MAX_SINGLE_SHOT_SEC = 15.0  # 单镜超过该时长且未显式标 long_take:true 时发出警告，防静态图文/PPT 拖镜
 MIN_TOTAL_FOR_DENSITY_SEC = 30.0  # 片长达到该秒数后检查整片平均镜长
 MAX_MEAN_SHOT_SEC = 12.0  # 平均每镜超过该时长时提醒镜头密度过低
@@ -43,14 +44,81 @@ SUB_MAX_VISUAL_LEN = 16.5  # 展示字幕单行最大视觉字数（汉字 1.0�
 # 展示字幕禁止出现的标点（小数点 6.6、百分号 15%、型号连字符 Type-C 与斜杠 I/O 放行）
 FORBIDDEN_SUB_PUNCT_RE = re.compile(r"[，。？！；：、…—–｜“”‘’\"'《》〈〉【】\[\]（）(),?!;:]|(?<!\d)\.(?!\d)")
 
-
 def sub_visual_len(text: str) -> float:
     return sum(0.55 if re.match(r"[\x00-\xff·]", ch) else 1.0 for ch in text)
-
 
 def as_dict(v: Any) -> dict[str, Any]:
     return v if isinstance(v, dict) else {}
 
+def finite_number(value: Any) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
+
+def usable_asset(root: pathlib.Path, name: str) -> bool:
+    try:
+        path = root / pathlib.Path(name).expanduser()
+        return path.is_file() and path.stat().st_size > 0
+    except (ValueError, OSError, RuntimeError):
+        return False
+
+def cue_frame(cue: Any) -> Any:
+    """旧项目直接存整数帧，align_vo_subtitles 输出含 frame 的对象。"""
+    return cue.get("frame") if isinstance(cue, dict) else cue
+
+def check_cues(shots, timing, fps, total_frames, err, warn):
+    refs = []
+    for shot in shots:
+        if not isinstance(shot, dict) or "cues" not in shot:
+            continue
+        keys = shot["cues"]
+        if not isinstance(keys, list) or not all(isinstance(k, str) and k.strip() for k in keys):
+            err("invalid_shot_cues", "镜头 cues 应列出 timing.json 中的关键词名称。", shot.get("id"))
+            continue
+        refs.extend((shot, key) for key in keys)
+    if not refs:
+        return
+    if timing is None:
+        warn("cues_unchecked", "分镜引用了关键词，未传 --timing，未核对触发帧。")
+        return
+    clock = timing.get("fps", fps)
+    if not finite_number(clock) or clock != fps:
+        err("cue_fps_mismatch", f"关键词帧率 {clock} 与分镜帧率 {fps} 不一致，先统一时钟。")
+        return
+    cues = as_dict(timing.get("cues"))
+    previous = {}
+    for shot, key in refs:
+        sid = shot.get("id")
+        if key not in cues:
+            err("missing_cue", f"timing.json 没有关键词「{key}」。", sid)
+            continue
+        cue = cues[key]
+        frame = cue_frame(cue)
+        if type(frame) is not int or not 0 <= frame < total_frames:
+            err("invalid_cue_frame", f"「{key}」触发帧 {frame} 不在全片整数帧 [0, {total_frames}) 内。", sid)
+            continue
+        if isinstance(cue, dict):
+            stop = cue.get("endFrame", frame)
+            if type(stop) is not int or not frame <= stop <= total_frames:
+                err("invalid_cue_frame", f"「{key}」结束帧 {stop} 无效，起点为 {frame}，片长 {total_frames} 帧。", sid)
+                continue
+            for field, number in [("time", frame), ("endTime", cue.get("endFrame"))]:
+                if field not in cue:
+                    continue
+                t = cue[field]
+                if not finite_number(t) or t < 0 or (number is not None and abs(t * fps - number) > 0.5 + 1e-8):
+                    err("cue_time_mismatch", f"「{key}」{field} 为 {t} 秒，与第 {number} 帧不符，核对配音版本。", sid)
+                elif number is None and (not math.isfinite(t * fps) or not frame <= round(t * fps) <= total_frames):
+                    err("cue_time_mismatch", f"「{key}」词尾 {t} 秒早于触发帧或超出片长。", sid)
+            if finite_number(cue.get("time")) and finite_number(cue.get("endTime")) and cue["endTime"] < cue["time"]:
+                err("cue_time_mismatch", f"「{key}」结束时间早于开始时间。", sid)
+        prior = previous.get(id(shot))
+        if prior and frame < prior[1]:
+            warn("cue_order_reversed", f"按登记顺序，「{prior[0]}」在第 {prior[1]} 帧，"
+                 f"随后「{key}」回到第 {frame} 帧。核对是否有重词或有意调整顺序。", sid)
+        previous[id(shot)] = (key, frame)
+        # 画面可能提前切入或延后退场，保留给剪辑判断。
+        start, end = shot.get("start_frame"), shot.get("end_frame")
+        if type(start) is int and type(end) is int and not start <= frame < end:
+            warn("cue_outside_shot", f"「{key}」在第 {frame} 帧，超出本镜 [{start}, {end})，核对是否有意跨镜。", sid)
 
 def subject_assets(subject: dict[str, Any]) -> list[str] | None:
     """取 subject.asset：一个路径或路径数组。写法不对返回 None，没写返回空列表。"""
@@ -63,15 +131,35 @@ def subject_assets(subject: dict[str, Any]) -> list[str] | None:
         return list(raw)
     return None
 
-
 def read_total_duration(timing: dict[str, Any]) -> float | None:
     """从 timing.json 顶层取总时长（秒）；三个键依次尝试，取不到或不是正数返回 None。"""
     for key in DURATION_KEYS:
         v = timing.get(key)
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+        if finite_number(v) and v > 0:
             return float(v)
     return None
 
+def subtitle_blocks(timing):
+    """新版按配音块存字幕。旧工程只在顶层存整轨，全片坐标不再平移。"""
+    blocks = timing.get("blocks") or []
+    if not isinstance(blocks, list) or not all(isinstance(b, dict) for b in blocks):
+        raise ValueError("timing.json 的 blocks 应为配音块数组")
+    if any(b.get("subs") for b in blocks):
+        return blocks
+    if timing.get("subtitles"):
+        return [{"subs": timing["subtitles"]}]
+    return blocks
+
+def adjacent_singletons(rows):
+    """连读处落单的字需回看。独立停顿和有意强调由剪辑判断。"""
+    for prev, cur in zip(rows, rows[1:]):
+        if not isinstance(prev, dict) or not isinstance(cur, dict):
+            continue
+        end, start = prev.get("end"), cur.get("start")
+        if not (finite_number(end) and finite_number(start) and abs(start - end) <= 0.001):
+            continue
+        if isinstance(cur.get("text"), str) and len(cur["text"].strip()) == 1:
+            yield prev, cur
 
 def validate(
     ir: dict[str, Any],
@@ -93,11 +181,11 @@ def validate(
         if k not in ir:
             err("missing_top_field", f"缺少必填顶层字段 `{k}`。")
     fps = ir.get("fps", 30)
-    if not isinstance(fps, (int, float)) or isinstance(fps, bool) or fps <= 0:
+    if not finite_number(fps) or fps <= 0:
         err("invalid_fps", f"`fps` 必须为正数，当前为 {fps}。")
         fps = 30
     res = ir.get("resolution")
-    if not (isinstance(res, list) and len(res) == 2 and all(isinstance(x, int) and x > 0 for x in res)):
+    if not (isinstance(res, list) and len(res) == 2 and all(type(x) is int and x > 0 for x in res)):
         err("invalid_resolution", f"`resolution` 必须为 [width, height] 正整数对，当前为 {res}。")
 
     shots = ir.get("shots")
@@ -112,28 +200,51 @@ def validate(
         audio_total_dur = read_total_duration(timing)
         if audio_total_dur is None:
             err("timing_no_duration", f"timing.json 顶层取不到总时长：需要 {' / '.join(DURATION_KEYS)} 之一，单位秒、大于 0 的数字。")
+        elif "totalFrames" in timing:
+            count, rate = timing["totalFrames"], timing.get("fps", fps)
+            if (type(count) is not int or count <= 0 or not finite_number(rate) or rate <= 0
+                    or abs(count - rate * audio_total_dur) > 0.5 + 1e-8):
+                err("timing_frame_count_mismatch", f"配音时钟的 totalFrames={count} 与 "
+                    f"{audio_total_dur:g} 秒、{rate} fps 不符，核对配音导出版本。")
         has_any_subs = False
         punct_hits: list[str] = []
         long_hits: list[str] = []
         time_hits: list[str] = []
-        for blk in timing.get("blocks") or []:
-            if not isinstance(blk, dict):
-                continue
+        joins: list[str] = []
+        last_start = 0.0
+        try:
+            blocks = subtitle_blocks(timing)
+        except ValueError as exc:
+            err("invalid_timing_blocks", str(exc))
+            blocks = []
+        else:
+            vo_ids.update(str(b["id"]) for b in timing.get("blocks") or [] if b.get("id") is not None)
+        for blk in blocks:
             bid = blk.get("id")
-            if bid is not None:
-                vo_ids.add(str(bid))
             b_start = blk.get("voStart")
             b_end = blk.get("voEnd")
+            if blk.get("subs") is not None and not isinstance(blk["subs"], list):
+                err("invalid_subtitles", "字幕应为含 start、end 和 text 的对象数组。")
+                continue
+            for prev, cur in adjacent_singletons(blk.get("subs") or []):
+                joins.append(f"{cur['start']:.3f}s「{prev.get('text', '')}」接「{cur['text']}」")
             for si, sub in enumerate(blk.get("subs") or []):
                 has_any_subs = True
                 if not isinstance(sub, dict):
+                    time_hits.append(f"block {bid} sub#{si + 1} 缺少字幕对象")
                     continue
-                txt = str(sub.get("text") or "").strip()
+                if not isinstance(sub.get("text"), str) or not sub["text"].strip():
+                    err("invalid_subtitle_text", f"block {bid} sub#{si+1} 缺少有效字幕文本。")
+                    continue
+                txt = sub["text"].strip()
                 st, ed = sub.get("start"), sub.get("end")
-                if not (isinstance(st, (int, float)) and isinstance(ed, (int, float)) and ed > st):
+                if not (finite_number(st) and finite_number(ed) and last_start <= st < ed):
                     time_hits.append(f"block {bid} sub#{si + 1}: start={st}, end={ed}")
-                elif isinstance(b_start, (int, float)) and isinstance(b_end, (int, float)):
-                    if st < b_start - 0.15 or ed > b_end + 0.15:
+                else:
+                    last_start = st
+                    if audio_total_dur is not None and ed > audio_total_dur + 0.001:
+                        time_hits.append(f"字幕 {si+1} 结束于 {ed:.3f}s，超过全片 {audio_total_dur:.3f}s")
+                    if finite_number(b_start) and finite_number(b_end) and (st < b_start - 0.15 or ed > b_end + 0.15):
                         time_hits.append(f"block {bid} sub#{si + 1} [{st:.2f}-{ed:.2f}] 超出块 [{b_start:.2f}-{b_end:.2f}]")
                 if FORBIDDEN_SUB_PUNCT_RE.search(txt):
                     punct_hits.append(f"「{txt}」")
@@ -141,6 +252,9 @@ def validate(
                 if vlen > SUB_MAX_VISUAL_LEN:
                     long_hits.append(f"「{txt}」({vlen:.1f}字)")
         if has_any_subs:
+            if joins:
+                warn("subtitle_singleton", f"有 {len(joins)} 处字幕无间隔接单字，核对是否拆开词组："
+                     + "、".join(joins[:5]))
             ts_src = timing.get("timing_source")
             if ts_src != "word_aligned":
                 err(
@@ -169,15 +283,16 @@ def validate(
         if not isinstance(s, dict):
             err("invalid_shot", f"第 {idx + 1} 个镜头不是对象。")
             continue
-        if s.get("id") in (None, ""):
+        raw_id = s.get("id")
+        if type(raw_id) is not int and not (isinstance(raw_id, str) and raw_id.strip()):
             err("missing_shot_id", f"第 {idx + 1} 个镜头缺少 `id`。")
-        sid = str(s.get("id") or f"index_{idx}")
+        sid = str(raw_id) if raw_id is not None else f"index_{idx}"
         if sid in seen_ids:
             err("duplicate_shot_id", f"镜头 ID `{sid}` 重复。", sid)
         seen_ids.add(sid)
 
         sf, ef = s.get("start_frame"), s.get("end_frame")
-        if not (isinstance(sf, int) and isinstance(ef, int) and sf >= 0 and ef > sf):
+        if not (type(sf) is int and type(ef) is int and sf >= 0 and ef > sf):
             err("invalid_frame_range", f"帧区间非法：start_frame={sf}, end_frame={ef}。", sid)
             continue
 
@@ -198,11 +313,11 @@ def validate(
             )
 
         rkind = s.get("render_kind")
-        if rkind not in VALID_RENDER_KINDS:
+        if not isinstance(rkind, str) or rkind not in VALID_RENDER_KINDS:
             err("invalid_render_kind", f"未知 render_kind `{rkind}`，允许值：{sorted(VALID_RENDER_KINDS)}。", sid)
 
         tier = s.get("density_tier")
-        if tier and tier not in VALID_DENSITY_TIERS:
+        if tier is not None and (not isinstance(tier, str) or tier not in VALID_DENSITY_TIERS):
             err("invalid_density_tier", f"未知 density_tier `{tier}`，允许值：atmosphere / mechanism / climax。", sid)
         if tier == "atmosphere":
             mg = as_dict(s.get("motion_graphics_layer"))
@@ -216,7 +331,7 @@ def validate(
         skind = subject.get("kind")
         if skind in (None, ""):
             no_subject_ids.append(sid)
-        elif skind not in VALID_SUBJECT_KINDS:
+        elif not isinstance(skind, str) or skind not in VALID_SUBJECT_KINDS:
             err("invalid_subject_kind", f"未知 subject.kind `{skind}`，允许值：{sorted(VALID_SUBJECT_KINDS)}。", sid)
         else:
             subject_frames[skind] = subject_frames.get(skind, 0) + (ef - sf)
@@ -230,9 +345,9 @@ def validate(
                     sid,
                 )
             elif base_dir is not None:
-                lost = [a for a in assets if not (base_dir / pathlib.Path(a).expanduser()).exists()]
+                lost = [a for a in assets if not usable_asset(base_dir, a)]
                 if lost:
-                    err("subject_asset_missing", f"登记的素材文件不存在：{'、'.join(lost)}（从 {base_dir} 起算）。", sid)
+                    err("subject_asset_missing", f"素材缺失、为空或不是文件：{'、'.join(lost)}（从 {base_dir} 起算）。", sid)
             if skind == "ui_rebuild" and assets == []:
                 warn("ui_rebuild_no_ref", "重建界面没有在 subject.asset 登记参照的真实截图或操作记录，容易凭空编界面；有就登记上。", sid)
 
@@ -254,6 +369,7 @@ def validate(
         prev_shot = s
 
     # 4. 分镜总时长对照音频总时长
+    check_cues(shots, timing, fps, prev_end or 0, err, warn)
     total_video_sec = (prev_end or 0) / fps
     if audio_total_dur is not None and shots:
         drift = abs(total_video_sec - audio_total_dur)
@@ -329,7 +445,6 @@ def validate(
         "warnings": warnings,
     }
 
-
 def load_json_object(path: pathlib.Path, what: str) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -338,7 +453,6 @@ def load_json_object(path: pathlib.Path, what: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError(f"{what} `{path}` 的顶层必须是 JSON 对象。")
     return data
-
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="分镜预检：校验 timeline.ir.json（在视频项目目录下执行）")
@@ -405,7 +519,6 @@ def main() -> int:
             if sn.get("note"):
                 print(f"  {sn['note']}")
     return 0 if args.report_only or not res["errors"] else 1
-
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -49,7 +49,11 @@ SCRIPT_HINT = "python3 ~/.agents/skills/video-studio/scripts/state_snapshot.py"
 
 
 def sha256_file(path: pathlib.Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for buf in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(buf)
+    return h.hexdigest()
 
 
 def sanitize_label(label: str) -> str:
@@ -207,6 +211,11 @@ def save_snapshot(
         raise ValueError(f"项目目录不存在：{root}")
 
     rel_files, pattern_files = collect_target_files(root, extra_files=extra_files, globs=globs)
+    if extra_files:
+        saved = {root / rel for rel in rel_files}
+        skipped = [name for name in extra_files if (root / name).resolve() not in saved]
+        if skipped:
+            raise ValueError("指定文件未纳入快照，检查路径及项目范围：" + "、".join(map(str, skipped)))
     patterns = source_patterns(root, globs)
     if not rel_files:
         return {"status": "NO_FILES", "snapshot_id": None, "patterns": patterns, "pattern_files": 0}
@@ -277,6 +286,13 @@ def rollback_snapshot(
     unchanged: list[str] = []
     for rel_str, meta in sorted(snap_files.items()):
         dst = root / rel_str
+        src = snap_dir / "files" / rel_str
+        if not _is_within(src, snap_dir / "files") or not _is_within(dst, root):
+            raise RuntimeError(f"文件不在快照或项目范围内：{rel_str}")
+        if not src.is_file() or sha256_file(src) != meta.get("sha256"):
+            raise RuntimeError(f"快照文件缺失或与保存时不符：{rel_str}。未执行回滚。")
+        if dst.exists() and not dst.is_file():
+            raise RuntimeError(f"回滚目标不是文件：{rel_str}")
         (unchanged if dst.is_file() and sha256_file(dst) == meta.get("sha256") else to_restore).append(rel_str)
 
     # 快照之后新增的文件：只列出来，不删
@@ -285,13 +301,9 @@ def rollback_snapshot(
 
     backup_id = None
     if not dry_run and to_restore:
-        for rel_str in to_restore:  # 先检查，免得写到一半才发现快照缺文件
-            if not (snap_dir / "files" / rel_str).is_file():
-                raise RuntimeError(f"快照文件缺失：{snap_dir / 'files' / rel_str}")
-            if not _is_within(root / rel_str, root):
-                raise RuntimeError(f"拒绝写到项目目录之外：{rel_str}")
         # 先把当前现场存一份自动快照；回滚过程中不裁剪快照
-        backup = save_snapshot(root, label=f"pre-rollback-to-{mf.get('label', mf['id'])}", extra_files=list(snap_files), source="rollback-guard", prune=False)
+        existing = [rel for rel in snap_files if (root / rel).is_file()]
+        backup = save_snapshot(root, label=f"pre-rollback-to-{mf.get('label', mf['id'])}", extra_files=existing, source="rollback-guard", prune=False)
         backup_id = backup.get("snapshot_id")
         for rel_str in to_restore:
             dst = root / rel_str

@@ -2,18 +2,18 @@
 title: 机读契约：timeline.ir.json 与 timing.json
 type: schema-spec
 version: 3.6
-updated: 2026-12-11
+updated: 2026-12-15
 ---
 
 # 机读契约
 
-给脚本校验和专家之间交接用的两份 JSON。给人读的资料（`SPEC.md`、`脚本定稿.md` 等）仍然用 Markdown。
+这里描述使用本技能预检脚本的工程格式。脚本的排版与占比限制只适用于这套格式。
 
 `validate_shots.py` 只读本文写到的字段。没写到的字段脚本不读，需要时可以自己加，但不会被校验。下面两个示例原样存成文件，可以直接互相校验：
 
 ```bash
-# 在视频项目目录下执行
-python3 ~/.agents/skills/video-studio/scripts/validate_shots.py timeline.ir.json --timing timing.json
+# $V 指向技能根目录，在视频项目目录下执行
+python3 "$V/scripts/validate_shots.py" timeline.ir.json --timing timing.json
 ```
 
 ## 一、timeline.ir.json（分镜与时间轴）
@@ -78,9 +78,10 @@ python3 ~/.agents/skills/video-studio/scripts/validate_shots.py timeline.ir.json
 | `shots[].render_kind` | 是 | `code_motion_remotion`（Remotion 渲染）或 `code_motion`（其他代码渲染的镜头，例如整镜直接用 `3d-chladni-render` 的输出） | `validate_shots.py` |
 | `shots[].subject.kind` | 是 | 这一镜画面里主要是什么，取值见下面「画面主体」一节 | `validate_shots.py` |
 | `shots[].subject.asset` | 看 `kind` | 素材文件路径，一个字符串或字符串数组，相对视频项目根目录。`screen_capture`、`generated_image`、`generated_video`、`footage`、`model_3d` 必填，文件要已经存在；其余类型可不写，写了也查文件在不在 | `validate_shots.py` |
-| `text_only_max_ratio`（顶层） | 否 | 纯文字镜头时长占全片的上限，0 到 1，默认 `0.30`。只有项目 `SPEC.md` 写明并经创作者确认走纯排版风格时才调高，调高后每次预检都会出一条 WARN | `validate_shots.py` |
+| `text_only_max_ratio`（顶层） | 否 | 纯文字镜头时长占全片的上限，0 到 1，默认 `0.30`。按项目的排版约定设置，高于默认值时预检会提示 WARN | `validate_shots.py` |
 | `shots[].density_tier` | 否 | `atmosphere`（氛围幕：不挂公式和数据卡，`max_text_words` 不超过 12）、`mechanism`（主视觉加单行标注）、`climax`（集中爆发，多图层） | `validate_shots.py` |
 | `shots[].motion_graphics_layer` | 否 | 只在 `atmosphere` 镜头里检查：`formulas`、`data_cards` 必须为空，`max_text_words`（整数）不超过 12 | `validate_shots.py` |
+| `shots[].cues` | 否 | 这镜引用的触发词键名数组，例如 `["36_3", "37_0"]`。对应 `timing.json` 的 `cues`，不按键名猜时间 | `validate_shots.py --timing` |
 | `shots[].location` | 否 | 场景名，用于相邻镜头构图重复提醒 | `validate_shots.py` |
 | `shots[].camera` | 否 | `size`（景别）、`lens_mm`（焦段），用于相邻镜头构图重复提醒 | `validate_shots.py` |
 | `shots[].motif` | 否 | `true` 表示刻意重复的母题镜头，不触发构图重复提醒 | `validate_shots.py` |
@@ -113,19 +114,19 @@ python3 ~/.agents/skills/video-studio/scripts/validate_shots.py timeline.ir.json
 
 | 级别 | 规则 |
 |------|------|
-| ERROR | 缺顶层字段；`fps` 或 `resolution` 不合法；`shots` 为空；镜头缺 `id` 或 `id` 重复；帧区间不合法；首镜不从 0 帧开始；相邻镜头帧区间有缺口或重叠；`render_kind`、`density_tier` 不在允许值内；氛围幕挂了公式、数据卡或文字超限；有镜头没写 `subject.kind` 或值不在允许值内；要登记素材的类型没写 `subject.asset`，或登记的文件不存在；纯文字镜头时长占比超过上限；`text_only_max_ratio` 不是 0 到 1 的数 |
+| ERROR | 缺顶层字段；`fps` 或 `resolution` 不合法；`shots` 为空；镜头缺 `id` 或 `id` 重复；帧区间不合法；首镜不从 0 帧开始；相邻镜头帧区间有缺口或重叠；`render_kind`、`density_tier` 不在允许值内；氛围幕挂了公式、数据卡或文字超限；有镜头没写 `subject.kind` 或值不在允许值内；要登记素材的类型没写 `subject.asset`，或登记的文件缺失、为空、指向目录；纯文字镜头时长占比超过上限；`text_only_max_ratio` 不是 0 到 1 的数 |
 | ERROR（传了 `--timing`） | `vo_segment_id` 不在 `blocks[].id` 里；取不到总时长；分镜总时长（最后一镜的 `end_frame` 除以 `fps`）与音频总时长相差超过 0.2 秒；含字幕时 `timing_source` 不是 `"word_aligned"`、字幕含禁止标点、单条字幕超过 16 视觉字、或字幕起止时间非法/越界 |
 | WARN | 镜头数不少于 12 时，时长变异系数低于 0.30，或连续 5 镜时长差都在 15% 以内；相邻两镜 `location`、`camera.size`、`camera.lens_mm` 都相同且后一镜没有 `motif: true`；`ui_rebuild` 镜头没登记参照截图或操作记录；项目把 `text_only_max_ratio` 调到了 0.30 以上 |
 
-预检结果里有一行「画面主体时长占比」，列出各类型占全片时长的比例，出样片前把这一行给创作者看。
+预检结果里有一行「画面主体时长占比」，列出各类型占全片时长的比例，便于核对与项目约定的差异。
 
-0.2 秒、12 字、0.30、15% 这几个数是经验值，没有拿多期数据校准。0.2 秒按第 08 期能通过来定：该期成片的视频流是 6171 帧（205.7 秒），`v3_timing.json` 的 `totalDuration` 是 205.863 秒，相差 0.163 秒。
+这些阈值是脚本的默认检查值。时长与时间戳均以实际音视频为准。
+
+镜头引用了触发词时，预检会查它是否存在、帧率是否一致、触发帧是否为片内整数。旧项目直接存整数帧也能读。可选的 `endFrame` 是结束边界，可等于全片帧数。词条同时给出秒数和帧号时，允许四舍五入的半帧差。上述错误会阻止渲染。没传 `--timing` 时会提醒尚未核对，落在本镜 `[start_frame, end_frame)` 之外的词会提示回看跨镜衔接。按登记顺序出现时间倒退时，核对是否同一个词错配到上一次发音。预检只查登记值，实际时机要听原声、看画面。
 
 开场 0.25 秒内画面是否在动，`validate_shots.py` 不判断，由 `qa_gate.py` 的开场帧条核对。
 
-### 已删除的字段
-
-本文档最早一版示例里的 `project_id`、`master_clock`、`dominant_current`、`seams`、`external_layers`、`act`、`subjects`、`cam_idx`、`reads`、`action_from_frame_1`、`continuity`、`camera.move`、`motion_graphics_layer.component`、`aigc_spec`、`audio.bookmarks`、`audio.sfx`、`audio.bgm_state` 没有任何脚本读取，已从契约里删掉。旧文件里留着这些字段不影响校验。`asset-manifest.json` 和 AIGC、实拍相关的 `render_kind` 随对应路线一起移除，旧文件里还在用这些 `render_kind` 的会报 `invalid_render_kind`。生成图、生成视频、实拍和录屏现在都作为素材放进代码渲染的镜头里，用 `subject.kind` 和 `subject.asset` 声明，不再单独占一种 `render_kind`。
+### 兼容旧分镜
 
 v3.6 之前写的 `timeline.ir.json` 没有 `subject`，重新预检会报 `missing_subject`，按上表给每镜补上再跑。
 
@@ -133,7 +134,7 @@ v3.6 之前写的 `timeline.ir.json` 没有 `subject`，重新预检会报 `miss
 
 ## 二、timing.json（配音产出的音频时钟）
 
-由配音步骤（专家 3）产出，分镜以它为准。结构参考参照工程的 `timing.json`，由配音与混音脚本输出 `totalDuration` 等时间轴字段。
+参照[声音与时序](audio.md)生成或沿用同版时钟。分镜使用实际词界，混音使用 `totalDuration` 确定全片长度。
 
 ```json
 {
@@ -189,6 +190,6 @@ v3.6 之前写的 `timeline.ir.json` 没有 `subject`，重新预检会报 `miss
 | `blocks[].id` | 同上 | 配音段编号，和分镜里的 `audio.vo_segment_id` 对应，按字符串比较 |
 | `blocks[].subs[]` | 推荐必填 | 展示字幕数组（`start`、`end`、`text`）。`validate_shots.py` 强制校验无标点、单行视觉宽度 ≤ 16 字、时间递增且不越界 |
 | `cues` | 推荐 | 关键视觉触发词的精确时间戳与帧号映射，供动效组件直接绑定，禁止手写硬编码帧偏移 |
-| `fps`、`totalFrames`、`blocks[].segments` | 推荐 | 帧率、总帧数与逐段精确起止秒数 |
+| `fps`、`totalFrames`、`blocks[].segments` | 推荐 | 帧率、总帧数与逐段精确起止秒数。保留小数帧率。给出 `totalFrames` 时，预检会核对它与配音总时长乘帧率是否在半帧舍入误差内 |
 
-第 08 期的文件还有 `speechRate`、`narrationEnd`、`refsStart`、`titleStart`、`subtitles`，以及每段的 `wav`、`words`（逐字时间），是那一期配音脚本自己用的，不属于契约。
+新项目按配音块写字幕。只有顶层 `subtitles` 时按全片秒数读取。两条字幕无间隔且后一条只有一个字时，预检提示复核，抽帧工具补取两条字幕的中间帧。保留有意的单字强调。项目扩展字段按生成脚本解释。

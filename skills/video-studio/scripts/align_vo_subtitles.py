@@ -1,28 +1,47 @@
 #!/usr/bin/env python3
-"""video-studio 通用配音字级时间戳对齐与无标点短字幕生成脚本（零第三方依赖）。
+"""配音时间戳对齐与短字幕生成。需要 FFmpeg 和 ffprobe，Python 只用标准库。
 
 核心能力：
 1. 对每块配音做电平标准化（loudnorm -17 LUFS），用 PCM RMS 精确测量首尾有效语音边界 [t0, t1]，
    裁切首尾静音并加 15ms/25ms 淡入淡出，同时把 TTS 返回的 words[] 时间戳严格扣减 t0 校准偏移；
 2. 将展示文本（含阿拉伯数字、小数、百分比、年份）自动归一化为口语读法并与 TTS 逐字流做字符级精确对齐，
-   让展示文本中的每一个字符都获得真实毫秒级 (start, end)；
-3. 自动剥离展示字幕中的所有禁止标点，结合「真实语音气口停顿 + 中文语义边界」切分为 6-14 字（上限 16 字）短句，
-   绝不从词组中间硬劈，严禁按字数线性估算；
+   只沿用已有时间边界。同一词只有整体时间时，不按字数均分；
+3. 清理展示标点，结合停顿和语义边界切分短句。复核专名、长词与单字断行，不按字数估算时间。
 4. 拼合完整 vo_full.wav，输出带 timing_source="word_aligned"、segments[]、subs[]、cues{} 的 timing.json 与标准 .srt。
 
 用法：
   python3 ~/.agents/skills/video-studio/scripts/align_vo_subtitles.py align_manifest.json
+
+最小清单示例（相对路径以清单所在目录为准，输入文件与输出文件不能重名）：
+  {
+    "fps": 30,
+    "output_wav": "旁白.wav",
+    "output_timing": "timing.json",
+    "output_srt": "字幕.srt",
+    "blocks": [{
+      "id": 1, "raw_audio": "录音.mp3", "words_json": "词界.json", "norm_wav": "裁切.wav",
+      "segments": [{"segId": 1, "shown": "从上面看，嘴根还向两旁铺开。"}]
+    }],
+    "cue_patterns": [{"key": "root", "segId": 1, "phrase": "嘴根"}]
+  }
+
+词界文件是含 words 的句子数组，也可放在顶层 subtitles 中。每个词提供 word、startTime、
+endTime，时间为本块录音裁静音前的秒数。请用原始词界。触发词重复时复听脚本提示的位置。
+命令成功后会替换指定的输出，复算校音稿请先换一组输出路径。
 """
 from __future__ import annotations
 
 import array
-import difflib
+from bisect import bisect_left
+from contextlib import ExitStack
 import json
 import math
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import wave
 from typing import Any
 
@@ -31,6 +50,8 @@ FORBIDDEN_SUB_PUNCT_RE = re.compile(
     r"[，。？！；：、…—–“”‘’\"'《》〈〉【】\[\]（）(),?!;:]|(?<!\d)\.(?!\d)"
 )
 CLAUSE_SPLIT_RE = re.compile(r"[，。？！；：…—–｜]+")
+MATH_RE = re.compile(r"(?<![\d./])([0-9]+)(?:/([0-9]+)(?![\d./%])|([⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+))")
+SUPERSCRIPT = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
 SPOKEN_CHAR_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]")
 
 # 中文自然断句偏好边界
@@ -107,6 +128,16 @@ def num_token_to_spoken(token: str, after_char: str = "") -> str:
     return token
 
 
+def math_reading(token):
+    """只处理整数分数和带上标的整数幂，整项共用实测时间。其他读法由人核对。"""
+    base = int_to_zh(int(token[1]))
+    if token[2]:
+        if not int(token[2]):
+            raise ValueError(f"请核对分母或斜杠的含义：{token[0]}")
+        return int_to_zh(int(token[2])) + "分之" + base
+    return base + "的" + int_to_zh(int(token[3].translate(SUPERSCRIPT))) + "次方"
+
+
 def norm_align_char(ch: str) -> str:
     """对齐时把等价口语变体归一（如 两/二、大小写）。"""
     if ch == "两":
@@ -114,7 +145,7 @@ def norm_align_char(ch: str) -> str:
     return ch.lower()
 
 
-def build_shown_spoken_map(shown: str) -> tuple[str, list[int]]:
+def build_shown_spoken_map(shown: str, tts: str = "") -> tuple[str, list[int]]:
     """将 shown 转为用于对齐的口语字符流，并返回每个口语字符对应的 shown 原下标。"""
     spoken_chars: list[str] = []
     orig_indices: list[int] = []
@@ -122,12 +153,31 @@ def build_shown_spoken_map(shown: str) -> tuple[str, list[int]]:
     n = len(shown)
     num_re = re.compile(r"\d+(?:\.\d+)?%?")
     while i < n:
+        formula = MATH_RE.match(shown, i)
+        if formula:
+            reading = math_reading(formula)
+            spoken_chars.extend(reading)
+            orig_indices.extend([i] * len(reading))
+            i = formula.end()
+            continue
         m = num_re.match(shown, i)
         if m:
             tok = m.group(0)
-            nxt = shown[m.end()] if m.end() < n else ""
+            nxt = shown[m.end():].lstrip()[:1]
             zh = num_token_to_spoken(tok, nxt)
-            # 均匀映射回原 token 的字符区间
+            # 同一个数字可保留原始数字，或采用配音实际说出的读法。
+            pos = len(spoken_chars)
+            raw = "".join(SPOKEN_CHAR_RE.findall(tok))
+            if tts.startswith(raw, pos):
+                zh = raw
+            elif nxt == "年" and tok.isdigit() and tts.startswith(int_to_zh(int(tok)), pos):
+                zh = int_to_zh(int(tok))
+            elif tok.endswith("%") and re.search(r"\d%\s*[到至]\s*$", shown[:i]):
+                # “8%到15%”也可连读成“百分之八到十五”。
+                short = zh.removeprefix("百分之")
+                if tts.startswith(short, pos):
+                    zh = short
+            # 仅映射显示下标，时间一律来自实测词界。
             tok_len = len(tok)
             zh_len = max(1, len(zh))
             for k, c in enumerate(zh):
@@ -154,18 +204,23 @@ def flatten_tts_words(word_data: Any, t0_offset: float, max_dur: float) -> list[
             continue
         for w in sent.get("words") or []:
             wt = str(w.get("word", ""))
-            st = max(0.0, float(w.get("startTime", 0.0)) - t0_offset)
-            ed = min(max_dur, max(st, float(w.get("endTime", st)) - t0_offset))
-            chars = SPOKEN_CHAR_RE.findall(wt)
+            chars = SPOKEN_CHAR_RE.findall(MATH_RE.sub(math_reading, wt))
             if not chars:
                 continue
-            step = (ed - st) / len(chars)
-            for idx, ch in enumerate(chars):
-                tokens.append((norm_align_char(ch), st + idx * step, st + (idx + 1) * step))
+            try:
+                start, end = float(w["startTime"]), float(w["endTime"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(f"「{wt}」缺少有效起止时间") from exc
+            if not (math.isfinite(start) and math.isfinite(end) and 0 <= start <= end):
+                raise ValueError(f"「{wt}」时间异常：{start} 到 {end}")
+            st, ed = [min(max_dur, max(0., t - t0_offset)) for t in (start, end)]
+            for ch in chars:
+                tokens.append((norm_align_char(ch), st, ed))
     return tokens
 
 
-def detect_speech_bounds(wav_path: pathlib.Path, threshold_db: float = -45.0, pad_start: float = 0.035, pad_end: float = 0.055) -> tuple[float, float]:
+def detect_speech_bounds(wav_path: pathlib.Path, threshold_db: float = -45.0, pad_start: float = 0.035,
+                         pad_end: float = 0.055, *, activity=None) -> tuple[float, float]:
     """用 10ms RMS 窗口精确检测单声道 16-bit WAV 的有效人声起止秒 [t0, t1]。"""
     with wave.open(str(wav_path), "rb") as wf:
         sr = wf.getframerate()
@@ -190,6 +245,9 @@ def detect_speech_bounds(wav_path: pathlib.Path, threshold_db: float = -45.0, pa
         if rms >= thresh_amp:
             if first_active is None:
                 first_active = pos / sr
+            if activity is not None:
+                start = activity.pop()[0] if activity and last_active == pos / sr else pos / sr
+                activity.append((start, (pos + len(chunk)) / sr))
             last_active = (pos + len(chunk)) / sr
 
     if first_active is None or last_active is None:
@@ -199,6 +257,24 @@ def detect_speech_bounds(wav_path: pathlib.Path, threshold_db: float = -45.0, pa
     if t1 <= t0 + 0.05:
         return 0.0, total_dur
     return round(t0, 4), round(t1, 4)
+
+
+def unmarked_audio(tokens, activity, trim_start, vo_start):
+    """找两字之间与前后发音分离的声音。只给复听线索，不能靠能量认字。"""
+    gaps = {}
+    for left, right in zip(tokens, tokens[1:]):
+        # 和裁切时留的首尾余量一致，排除连读的尾音。
+        start = trim_start + left[2] + .035
+        stop = trim_start + right[1] - .055
+        if start >= stop:
+            continue
+        i, j = bisect_left(activity, (start,)), bisect_left(activity, (stop,))
+        runs = [(a, b) for a, b in activity[i:j] if b <= stop]
+        if runs:
+            a, b = max(runs, key=lambda span: span[1] - span[0])
+            gaps[round(vo_start + left[2], 3)] = (round(vo_start + a - trim_start, 3),
+                                                  round(vo_start + b - trim_start, 3))
+    return gaps
 
 
 def probe_duration(path: pathlib.Path) -> float:
@@ -214,62 +290,36 @@ def align_char_times(shown_text: str, tts_tokens: list[tuple[str, float, float]]
     n = len(shown_text)
     if n == 0:
         return []
-    if not tts_tokens:
-        step = block_dur / n
-        return [(i * step, (i + 1) * step) for i in range(n)]
-
-    shown_spoken, orig_idx = build_shown_spoken_map(shown_text)
+    if not tts_tokens or not any(ed > st for _, st, ed in tts_tokens):
+        raise ValueError("缺少有效的配音时间戳，无法按字对齐")
     tts_str = "".join(t[0] for t in tts_tokens)
-
-    sm = difflib.SequenceMatcher(None, shown_spoken, tts_str, autojunk=False)
-    # 先给 spoken 字符填时间
-    sp_times: list[tuple[float, float] | None] = [None] * len(shown_spoken)
-    for tag, i1, i2, j1, j2 in sm.get_opcodes():
-        if tag == "equal":
-            for k in range(i2 - i1):
-                sp_times[i1 + k] = (tts_tokens[j1 + k][1], tts_tokens[j1 + k][2])
-        elif tag == "replace" and (i2 - i1) > 0 and (j2 - j1) > 0:
-            t_start = tts_tokens[j1][1]
-            t_end = tts_tokens[j2 - 1][2]
-            span = max(0.01, t_end - t_start)
-            cnt = i2 - i1
-            for k in range(cnt):
-                sp_times[i1 + k] = (t_start + span * k / cnt, t_start + span * (k + 1) / cnt)
-
-    # 线性插值极少数未匹配（delete）的 spoken 字符
-    known = [idx for idx, v in enumerate(sp_times) if v is not None]
-    if not known:
-        step = block_dur / max(1, len(shown_spoken))
-        sp_times = [(i * step, (i + 1) * step) for i in range(len(shown_spoken))]
-    else:
-        first_k = known[0]
-        if first_k > 0:
-            t_end = sp_times[first_k][0]  # type: ignore[index]
-            for idx in range(first_k):
-                sp_times[idx] = (t_end * idx / first_k, t_end * (idx + 1) / first_k)
-        for a, b in zip(known, known[1:]):
-            if b - a > 1:
-                ta = sp_times[a][1]  # type: ignore[index]
-                tb = sp_times[b][0]  # type: ignore[index]
-                gap_cnt = b - a - 1
-                for k in range(1, b - a):
-                    sp_times[a + k] = (ta + (tb - ta) * (k - 1) / gap_cnt, ta + (tb - ta) * k / gap_cnt)
-        last_k = known[-1]
-        if last_k < len(sp_times) - 1:
-            ta = sp_times[last_k][1]  # type: ignore[index]
-            rem = len(sp_times) - 1 - last_k
-            for k in range(1, rem + 1):
-                sp_times[last_k + k] = (ta + (block_dur - ta) * (k - 1) / rem, ta + (block_dur - ta) * k / rem)
+    shown_spoken, orig_idx = build_shown_spoken_map(shown_text, tts_str)
+    if shown_spoken != tts_str:
+        i = next((i for i, (a, b) in enumerate(zip(shown_spoken, tts_str)) if a != b),
+                 min(len(shown_spoken), len(tts_str)))
+        raise ValueError(f"第 {i + 1} 个口播字起不一致：展示读法「{shown_spoken[i:i+14]}」，"
+                         f"配音「{tts_str[i:i+14]}」。核对稿件版本与数字读法，不能按字数补时间。")
+    sp_times = []
+    for ch, st, ed in tts_tokens:
+        if not (0 <= st <= ed <= block_dur) or (sp_times and st < sp_times[-1][0]):
+            raise ValueError(f"「{ch}」时间倒退或超出音频：{st} 到 {ed}")
+        sp_times.append((st, ed))
 
     # 聚合回 shown 原字符坐标（多音节数字取最小 start 与最大 end）
     char_times: list[tuple[float, float] | None] = [None] * n
     for sp_i, o_i in enumerate(orig_idx):
-        st, ed = sp_times[sp_i]  # type: ignore[misc]
+        st, ed = sp_times[sp_i]
         prev = char_times[o_i]
         if prev is None:
             char_times[o_i] = (st, ed)
         else:
             char_times[o_i] = (min(prev[0], st), max(prev[1], ed))
+
+    # 分数的展示顺序与读法相反，上标会展开为多个音节。整项沿用同一组实测起止。
+    for formula in MATH_RE.finditer(shown_text):
+        start, end = formula.span()
+        if char_times[start] is not None and not any(char_times[start+1:end]):
+            char_times[start:end] = [char_times[start]] * (end - start)
 
     # 给标点/空白补齐邻近时间戳
     last_t = 0.0
@@ -309,10 +359,17 @@ def choose_semantic_split(
     best_idx = -1
     best_score = -1e9
 
-    # 防止切开连续英文/数字/小数/百分号
-    def breaks_alnum(idx: int) -> bool:
+    # 同一个词可能只给了一对起止时间。不能拆成两条字幕，再凭空把这个词的时间平分。
+    def breaks_token(idx: int) -> bool:
         if idx <= 0 or idx >= n:
             return False
+        left, right = idx - 1, idx
+        while left >= 0 and span_text[left].isspace():
+            left -= 1
+        while right < n and span_text[right].isspace():
+            right += 1
+        if left >= 0 and right < n and span_times[left][1] > span_times[right][0]:
+            return True
         a, b = span_text[idx - 1], span_text[idx]
         return bool(re.match(r"[A-Za-z0-9.%/-]", a) and re.match(r"[A-Za-z0-9.%/-]", b))
 
@@ -320,7 +377,7 @@ def choose_semantic_split(
     ideal_v = min(target_width, max(6.0, total_v * 0.52))
 
     for idx in range(2, n - 1):
-        if breaks_alnum(idx):
+        if breaks_token(idx):
             continue
         left = span_text[:idx].strip()
         right = span_text[idx:].strip()
@@ -362,14 +419,16 @@ def choose_semantic_split(
 
     # 兜底：在不超过 hard_width 的最大不拆数字位置断开
     cur_v = 0.0
-    cut = 1
+    cut = 0
     for idx, ch in enumerate(span_text):
         cur_v += 0.55 if re.match(r"[\x00-\xff·]", ch) else 1.0
         if cur_v > hard_width:
             break
-        if not breaks_alnum(idx + 1):
+        if not breaks_token(idx + 1):
             cut = idx + 1
-    return max(1, min(n - 1, cut))
+    if not cut:
+        raise ValueError(f"「{span_text[:32]}」在单行宽度内没有可用词界，请复核展示写法或提供更细的时间戳")
+    return min(n - 1, cut)
 
 
 def split_segment_to_clean_subs(
@@ -464,7 +523,7 @@ def split_segment_to_clean_subs(
     for a, b in raw_spans:
         subs.extend(emit_clean_chunk(a, b))
 
-    # 合并极短孤立碎片（如 <= 3 字且与下一条合并后 <= 11 字、中间停顿 < 0.22s）
+    # 合并短碎片时仍须满足本项目的宽度上限。
     merged: list[dict[str, Any]] = []
     i = 0
     while i < len(subs):
@@ -472,7 +531,7 @@ def split_segment_to_clean_subs(
         if (
             i + 1 < len(subs)
             and visual_len(cur["text"]) <= 3.5
-            and visual_len(cur["text"] + " " + subs[i + 1]["text"]) <= 12.0
+            and visual_len(cur["text"] + " " + subs[i + 1]["text"]) <= min(12.0, hard_width)
             and (subs[i + 1]["start"] - cur["end"]) < 0.22
         ):
             nxt = subs[i + 1]
@@ -497,24 +556,137 @@ def fmt_srt_time(sec: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d},{rem:03d}"
 
 
+def cue_offsets(patterns, texts):
+    """同一段的词条按原文完整分句时，用上下文区分重词。稀疏词表不假定顺序。"""
+    offsets = {}
+    grouped = {}
+    for cp in patterns:
+        key, phrase, sid = cp["key"], cp["phrase"], int(cp["segId"])
+        if not isinstance(key, str) or not key.strip() or key in offsets:
+            raise ValueError(f"触发词键名为空或重复：{key!r}")
+        if sid not in texts or not phrase.strip() or phrase not in texts[sid]:
+            raise ValueError(f"第 {sid} 段找不到触发词 {key}「{phrase}」")
+        offsets[key] = texts[sid].index(phrase)
+        grouped.setdefault(sid, []).append((key, phrase))
+    for sid, items in grouped.items():
+        text = texts[sid]
+        # 只有整组短语沿原文依次覆盖全部口播字，才用顺序替换首次匹配。
+        cursor = 0
+        ordered = {}
+        for key, phrase in items:
+            pos = text.find(phrase, cursor)
+            if pos < 0 or SPOKEN_CHAR_RE.search(text[cursor:pos]):
+                break
+            ordered[key] = pos
+            cursor = pos + len(phrase)
+        if len(ordered) == len(items) and not SPOKEN_CHAR_RE.search(text[cursor:]):
+            offsets.update(ordered)
+            continue
+        for key, phrase in items:
+            matches = [m.start() for m in re.finditer(f"(?={re.escape(phrase)})", text)]
+            if len(matches) > 1:
+                print(f"[WARN] 第 {sid} 段 {key}「{phrase}」有多个位置 {matches}，"
+                      "沿用首次位置，绑定前请用上下文确认或补全分句。", file=sys.stderr)
+    return offsets
+
+
+def file_version(path):
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def restore_output(path, backup, installed):
+    if file_version(path) != installed:
+        return  # 保留另一进程在替换之后写入的版本
+    if backup is None:
+        path.unlink()
+    else:
+        backup.replace(path)
+
+
 def process_manifest(manifest_path: pathlib.Path) -> int:
     cfg = json.loads(manifest_path.read_text(encoding="utf-8"))
     base_dir = manifest_path.resolve().parent
+    sources = {manifest_path.resolve()}
+    targets = [(cfg, "output_wav"), (cfg, "output_timing")]
+    if cfg.get("output_srt"):
+        targets.append((cfg, "output_srt"))
+    for block in cfg["blocks"]:
+        sources.update((base_dir / block[key]).resolve() for key in ("raw_audio", "words_json"))
+        targets.append((block, "norm_wav"))
+    # 校音或对齐失败时保留原有整套结果。临时文件放在对应输出目录下，避免跨盘替换。
+    with ExitStack() as stack:
+        folders = {}
+        outputs = {}
+        for data, key in targets:
+            dest = (base_dir / data[key]).resolve()
+            if dest in sources or dest in outputs or (dest.exists() and not dest.is_file()):
+                raise ValueError(f"输出与输入、其他输出或已有目录冲突：{dest}")
+            parent = dest.parent
+            if parent not in folders:
+                parent.mkdir(exist_ok=True, parents=True)
+                folders[parent] = pathlib.Path(stack.enter_context(tempfile.TemporaryDirectory(dir=parent)))
+            stage = folders[parent] / f"track-{len(outputs)}{dest.suffix}"
+            outputs[dest] = stage
+            data[key] = str(stage)
+        before = {path: file_version(path) for path in sources.union(outputs)}
+        summary = _build_tracks(cfg, base_dir)
+        for path, version in before.items():
+            if file_version(path) != version:
+                raise RuntimeError(f"对齐期间文件发生变化，未替换本轮输出：{path}")
+        for dest, stage in outputs.items():
+            if not stage.is_file() or not stage.stat().st_size:
+                raise RuntimeError(f"缺少有效输出：{dest}")
+        # 字幕、时钟、分块和总轨须来自同一次处理。某一项替换失败时撤回已经替换的项。
+        with ExitStack() as rollback:
+            for dest, stage in outputs.items():
+                backup = None
+                if before[dest] is not None:
+                    backup = stage.with_name(stage.name + ".previous")
+                    shutil.copy2(dest, backup)
+                if file_version(dest) != before[dest]:
+                    raise RuntimeError(f"输出已被修改，停止替换：{dest}")
+                installed = file_version(stage)
+                stage.replace(dest)
+                rollback.callback(restore_output, dest, backup, installed)
+            rollback.pop_all()
+    print(summary)
+    return 0
+
+
+def _build_tracks(cfg, base_dir):
 
     def res_path(p: str) -> pathlib.Path:
         pp = pathlib.Path(p)
         return pp if pp.is_absolute() else (base_dir / pp)
 
-    fps = int(cfg.get("fps", 30))
+    fps = float(cfg.get("fps", 30))
+    if not math.isfinite(fps) or fps <= 0:
+        raise ValueError("fps 必须为有限正数")
+    if fps.is_integer():
+        fps = int(fps)
     lead_in = float(cfg.get("lead_in", 0.15))
     outro_tail = float(cfg.get("outro_tail", 4.2))
     target_w = float(cfg.get("max_sub_width", 14.0))
     hard_w = float(cfg.get("hard_sub_width", 16.0))
 
+    texts = {}
+    for block in cfg["blocks"]:
+        for seg in block["segments"]:
+            sid = int(seg["segId"])
+            if sid in texts or not seg["shown"].strip():
+                raise ValueError(f"段号 {sid} 重复或展示文本为空")
+            texts[sid] = seg["shown"].strip()
+    positions = cue_offsets(cfg.get("cue_patterns") or [], texts)
+
     cur = lead_in
     blocks_out: list[dict[str, Any]] = []
     wav_list: list[tuple[float, pathlib.Path]] = []
     seg_char_index: dict[int, tuple[str, list[tuple[float, float]], float]] = {}
+    unmarked = {}
 
     for blk in cfg["blocks"]:
         bid = blk["id"]
@@ -535,7 +707,8 @@ def process_manifest(manifest_path: pathlib.Path) -> int:
             ],
             check=True,
         )
-        t0, t1 = detect_speech_bounds(tmp_full)
+        activity = []
+        t0, t1 = detect_speech_bounds(tmp_full, activity=activity)
         dur_trim = max(0.1, round(t1 - t0, 4))
         subprocess.run(
             [
@@ -566,9 +739,13 @@ def process_manifest(manifest_path: pathlib.Path) -> int:
             b = len(joined_shown)
             seg_ranges.append((int(s["segId"]), a, b, s_txt))
 
-        all_char_times = align_char_times(joined_shown, tts_tokens, dur)
+        try:
+            all_char_times = align_char_times(joined_shown, tts_tokens, dur)
+        except ValueError as exc:
+            raise ValueError(f"配音块 {bid}：{exc}") from exc
         vo_start = round(cur, 3)
         vo_end = round(cur + dur, 3)
+        unmarked.update(unmarked_audio(tts_tokens, activity, t0, vo_start))
 
         seg_timings: list[dict[str, Any]] = []
         subs_all: list[dict[str, Any]] = []
@@ -589,12 +766,19 @@ def process_manifest(manifest_path: pathlib.Path) -> int:
                 split_segment_to_clean_subs(s_txt, s_times, sid, vo_start, target_w, hard_w)
             )
 
-        # 防相邻字幕时间重叠
-        for k in range(1, len(subs_all)):
-            if subs_all[k]["start"] < subs_all[k - 1]["end"]:
-                mid = round((subs_all[k]["start"] + subs_all[k - 1]["end"]) / 2.0, 3)
-                subs_all[k - 1]["end"] = mid
-                subs_all[k]["start"] = mid
+        # 标点或人工分段也可能切进同一个配音词。不能拿两个时间的中点冒充词界。
+        for prev, cur_sub in zip(subs_all, subs_all[1:]):
+            if cur_sub["start"] >= prev["end"]:
+                continue
+            boundary = cur_sub["start"]
+            if boundary <= prev["start"] or any(
+                round(vo_start + st, 3) < boundary < round(vo_start + ed, 3)
+                for _, st, ed in tts_tokens
+            ):
+                raise ValueError(f"配音块 {bid} 的「{prev['text']}」与「{cur_sub['text']}」共用词界，"
+                                 "请调整断句或补充更细的配音时间戳")
+            # 仅展示时长延伸到了下一句，从下一句实际开始的位置收住。
+            prev["end"] = boundary
 
         blocks_out.append({
             "id": bid,
@@ -622,14 +806,14 @@ def process_manifest(manifest_path: pathlib.Path) -> int:
         key = cp["key"]
         sid = int(cp["segId"])
         phrase = cp["phrase"]
-        if sid not in seg_char_index:
-            raise RuntimeError(f"cue `{key}` 引用了不存在的 segId={sid}")
-        s_txt, s_times, v_st = seg_char_index[sid]
-        pos = s_txt.find(phrase)
-        if pos < 0:
-            raise RuntimeError(f"cue `{key}` 的短语「{phrase}」在段 {sid} 中未找到：{s_txt}")
+        _, s_times, v_st = seg_char_index[sid]
+        pos = positions[key]
         st_sec = round(v_st + s_times[pos][0], 3)
         ed_sec = round(v_st + s_times[pos + len(phrase) - 1][1], 3)
+        gap = unmarked.get(ed_sec)
+        if gap and gap[1] - gap[0] >= ed_sec - st_sec:
+            print(f"[WARN] 复听 {key}「{phrase}」：标注 {st_sec:.3f}–{ed_sec:.3f}s，"
+                  f"后续字间空档 {gap[0]:.3f}–{gap[1]:.3f}s 仍有独立声音。未自动改帧。", file=sys.stderr)
         cues_out[key] = {
             "segId": sid,
             "phrase": phrase,
@@ -691,15 +875,17 @@ def process_manifest(manifest_path: pathlib.Path) -> int:
 
     max_v = max((visual_len(s["text"]) for s in all_subs), default=0.0)
     avg_v = sum(visual_len(s["text"]) for s in all_subs) / max(1, len(all_subs))
-    print(
+    return (
         f"[PASS] 字级时间戳对齐完成 | 块数 {len(blocks_out)} | 字幕 {len(all_subs)} 条 "
         f"(均值 {avg_v:.1f} 字, 最长 {max_v:.1f} 字, 零标点) | Cues {len(cues_out)} 个 | "
         f"总长 {total_dur:.3f}s ({total_frames} 帧)"
     )
-    return 0
 
 
 def main() -> int:
+    if sys.argv[1:] in (["--help"], ["-h"]):
+        print(__doc__)
+        return 0
     if len(sys.argv) != 2:
         print("用法：python3 align_vo_subtitles.py <align_manifest.json>", file=sys.stderr)
         return 2
@@ -707,7 +893,11 @@ def main() -> int:
     if not manifest.exists():
         print(f"[ERROR] 找不到清单文件：{manifest}", file=sys.stderr)
         return 2
-    return process_manifest(manifest)
+    try:
+        return process_manifest(manifest)
+    except (OSError, ValueError, RuntimeError, KeyError, subprocess.CalledProcessError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

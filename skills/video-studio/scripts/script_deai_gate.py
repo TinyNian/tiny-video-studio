@@ -132,7 +132,6 @@ ALIGN_MIN_SIM = 0.35        # 情态词比较时的句对对齐下限
 TRACK_HEADERS = {"spoken": "配音文本", "shown": "字幕文本"}
 TRACK_LABEL = {"spoken": "口播轨", "shown": "字幕轨"}
 
-
 # --------------------------------------------------------------------------
 # 读稿：纯正文和表格
 # --------------------------------------------------------------------------
@@ -141,25 +140,20 @@ def count_zh_chars(s: str) -> int:
     """字数口径：汉字、字母、数字，不含标点。"""
     return len(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", s))
 
-
 def count_cjk(s: str) -> int:
     return len(re.findall(r"[\u4e00-\u9fff]", s))
-
 
 def split_sentences(text: str) -> list[str]:
     """按中文句末标点与换行切句。"""
     chunks = re.split(r"(?<=[。！？!?])\s*|\n+", text)
     return [c.strip() for c in chunks if c.strip() and count_zh_chars(c) > 0]
 
-
 def _normalize(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
-
 
 def _strip_front_and_code(text: str) -> str:
     s = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S)
     return re.sub(r"```.*?```", "", s, flags=re.S)
-
 
 def _split_row(line: str) -> list[str]:
     s = line.strip()
@@ -170,15 +164,12 @@ def _split_row(line: str) -> list[str]:
     cells = re.split(r"(?<!\\)\|", s)
     return [c.replace("\\|", "|").strip() for c in cells]
 
-
 def _clean_cell(cell: str) -> str:
     cell = re.sub(r"<br\s*/?>", "\n", cell, flags=re.I)
     return re.sub(r"\*\*|__", "", cell).strip()
 
-
 def _is_separator(cells: list[str]) -> bool:
     return bool(cells) and all(re.fullmatch(r":?-{2,}:?", c.replace(" ", "")) for c in cells if c != "")
-
 
 def parse_tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
     """取出文中所有 Markdown 表格：（表头单元格, 数据行）。"""
@@ -196,7 +187,6 @@ def parse_tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
             block = []
     return tables
 
-
 def _plain_body(s: str) -> str:
     lines = []
     for raw in s.splitlines():
@@ -209,7 +199,6 @@ def _plain_body(s: str) -> str:
         line = re.sub(r"^[-*]\s+", "", line)
         lines.append(line)
     return "\n".join(lines)
-
 
 def load_body(text: str, track: str) -> tuple[str, dict[str, Any]]:
     """从稿件取出指定轨道的正文。返回（正文, 说明）；说明里的 problem 非空表示取稿有问题。"""
@@ -258,7 +247,6 @@ def load_body(text: str, track: str) -> tuple[str, dict[str, Any]]:
             )
     return body, meta
 
-
 # --------------------------------------------------------------------------
 # voice.md：个人放行词和项目禁词
 # --------------------------------------------------------------------------
@@ -287,14 +275,12 @@ class Voice:
             hits.extend([p] * len(rx.findall(masked)))
         return hits
 
-
 def _phrase_re(phrase: str) -> re.Pattern[str]:
     """「不是…而是」这样带省略号的写法当作两段之间隔着少量字的模式。"""
     parts = [x for x in re.split(r"…+|\.{3,}|⋯+", phrase) if x.strip()]
     if len(parts) > 1:
         return re.compile(r"[^。！？\n]{0,30}?".join(re.escape(x.strip()) for x in parts))
     return re.compile(re.escape(phrase))
-
 
 def load_voice(path: pathlib.Path | None) -> Voice:
     if path is None:
@@ -326,7 +312,6 @@ def load_voice(path: pathlib.Path | None) -> Voice:
                     (keep if kind == "keep" else ban).append(p)
     return Voice(keep=sorted(set(keep)), ban=sorted(set(ban)), notes=notes, path=str(path))
 
-
 # --------------------------------------------------------------------------
 # 数字归一：汉字数字和阿拉伯数字比较前先变成同一写法
 # --------------------------------------------------------------------------
@@ -353,7 +338,6 @@ _UNIT_GROUP.update({u: "classifier" for u in _CLASSIFIER})
 UNIT_RE = re.compile("|".join(sorted(map(re.escape, _UNIT_GROUP), key=len, reverse=True)))
 AR_RE = re.compile(r"(?<![\d.])(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s?([%％])?(?:\s?(万|亿))?")
 
-
 def _parse_small(s: str) -> int | None:
     """解析万以下的汉字数：三百二十七、一千六百、十一、一百零五、三百五。"""
     total, num, last_unit, zero = 0, None, 0, False
@@ -377,7 +361,6 @@ def _parse_small(s: str) -> int | None:
     if num is not None:
         total += num * last_unit // 10 if (last_unit >= 100 and not zero) else num
     return total
-
 
 def _parse_cn_int(s: str) -> int | None:
     if not s:
@@ -410,7 +393,6 @@ def _parse_cn_int(s: str) -> int | None:
     small = _parse_small(s)
     return None if small is None else total + small
 
-
 def _cn_to_decimal(tok: str) -> Decimal | None:
     if "点" in tok:
         ip, fp = tok.split("点", 1)
@@ -421,17 +403,38 @@ def _cn_to_decimal(tok: str) -> Decimal | None:
     n = _parse_cn_int(tok)
     return None if n is None else Decimal(n)
 
-
 def _fmt(d: Decimal) -> str:
     if d == d.to_integral_value():
         return str(int(d))
     return format(d.normalize(), "f")
 
-
 def normalize_numbers(text: str) -> set[str]:
     """把文中的数字写法归一：一千六百年、1600 年、1,600 都得 1600；百分之九十九点五得 99.5%。"""
     text = text.translate(str.maketrans("０１２３４５６７８９", "0123456789"))
     out: set[str] = set()
+    # 整项比较，避免把 1/2 与 2/1 都记作 {1, 2}，或漏掉 10³⁴ 的指数。
+    from align_vo_subtitles import MATH_RE, SUPERSCRIPT
+
+    def formula(m):
+        if m[2]:
+            out.add(f"{m[1]}/{m[2]}")
+        else:
+            out.add(f"{m[1]}^{int(m[3].translate(SUPERSCRIPT))}")
+        return " "
+
+    def spoken_power(m):
+        parts = [int(n) if n.isascii() else _parse_cn_int(n) for n in (m[1], m[3])]
+        if None in parts:
+            return m[0]
+        out.add(f"{parts[0]}^{'-' if m[2] else ''}{parts[1]}")
+        return " "
+
+    # 只为改稿保真判断做等值比较。实际配音读法仍须逐词核对。
+    text = re.sub(rf"(?<![.\d{_CN_CH}])[1一]\s*后面\s*([0-9]+|[{_CN_CH}]+)\s*个\s*[0零](?![\d{_CN_CH}])",
+                  r"10的\1次方", text)
+    text = MATH_RE.sub(formula, text)
+    text = re.sub(rf"(?<![.\d])([0-9]+|[{_CN_CH}]+)\s*的\s*(负?)([0-9]+|[{_CN_CH}]+)\s*次方",
+                  spoken_power, text)
     for m in AR_RE.finditer(text):
         try:
             d = Decimal(m.group(1).replace(",", "") + (m.group(2) or ""))
@@ -476,12 +479,10 @@ def normalize_numbers(text: str) -> set[str]:
         out.add(_fmt(d))
     return out
 
-
 def extract_facts(text: str) -> set[str]:
     """抽取数字（归一后）和书名号、引号内的专名，用于改稿保真比较。"""
     quoted = set(re.findall(r"[《「“]([^》」”]{2,18})[》」”]", text))
     return normalize_numbers(text) | quoted
-
 
 # --------------------------------------------------------------------------
 # lint：每条发现带上它所在的句子，diff 才能区分原稿既有和新增
@@ -489,15 +490,12 @@ def extract_facts(text: str) -> set[str]:
 
 Item = tuple[tuple[str, ...], str]   # （涉及的句子, 命中内容）
 
-
 def _mask_all(s: str, voice: Voice) -> str:
     return voice.mask(s)
-
 
 def _labels(items: list[Item], limit: int = 8) -> list[str]:
     cnt = Counter(label for _, label in items)
     return [f"{k}×{v}" if v > 1 else k for k, v in list(cnt.items())[:limit]]
-
 
 def _finding(rule: str, level: str, items: list[Item], msg: Any, **extra: Any) -> dict[str, Any]:
     """msg 可以是字符串，也可以是按命中项重新生成文案的函数（diff 把命中项拆成新增和原稿既有两批时要用）。"""
@@ -506,7 +504,6 @@ def _finding(rule: str, level: str, items: list[Item], msg: Any, **extra: Any) -
                          "_msg_fn": fn, "msg": fn(items)}
     d.update(extra)
     return d
-
 
 def lint_findings(body: str, track: str, rate: float, voice: Voice) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     sentences = split_sentences(body)
@@ -650,7 +647,6 @@ def lint_findings(body: str, track: str, rate: float, voice: Voice) -> tuple[lis
         stats["tts_pause_marks"] = pause_marks
     return out, stats
 
-
 def _render(f: dict[str, Any], items: list[Item] | None = None, legacy: bool = False,
             level: str | None = None) -> dict[str, Any]:
     d = {k: v for k, v in f.items() if k not in ("_items", "_msg_fn")}
@@ -665,8 +661,42 @@ def _render(f: dict[str, Any], items: list[Item] | None = None, legacy: bool = F
         d["msg"] = "（原稿既有）" + d["msg"]
     return d
 
+def track_warnings(text: str) -> list[dict[str, Any]]:
+    """对照一张表里的两轨。只查读法是否相容，不能断言双方事实相同或实际发音正确。"""
+    from align_vo_subtitles import build_shown_spoken_map
 
-def run_lint(text: str, rate: float = 4.5, track: str = "spoken", voice: Voice | None = None) -> dict[str, Any]:
+    raw = _strip_front_and_code(_normalize(INVISIBLE_CHARS_RE.sub("", text)))
+    warnings = []
+    for tab, (headers, rows) in enumerate(parse_tables(raw), 1):
+        cols = [next((i for i, cell in enumerate(headers) if label in cell), None)
+                for label in TRACK_HEADERS.values()]
+        if all(i is None for i in cols):
+            continue
+        if None in cols or cols[0] == cols[1]:
+            warnings.append({"rule": "track_columns", "msg": f"第 {tab} 张表没有两列独立的配音和字幕文本。"})
+            continue
+        for n, row in enumerate(rows, 1):
+            a, b = [_clean_cell(row[j]) if j < len(row) else "" for j in cols]
+            where = f"第 {tab} 张表第 {n} 行正文"
+            if not a or not b:
+                warnings.append({"rule": "track_cell", "msg": f"{where} 缺配音或字幕，请核对是否有意留空。"})
+                continue
+            try:
+                spoken = build_shown_spoken_map(a)[0]
+                shown = build_shown_spoken_map(b, spoken)[0]
+            except ValueError as e:
+                warnings.append({"rule": "track_reading", "msg": f"{where} 无法核对读法，{e}"})
+                continue
+            if spoken != shown:
+                pos = next((i for i, pair in enumerate(zip(spoken, shown)) if pair[0] != pair[1]),
+                           min(len(spoken), len(shown)))
+                span = slice(max(0, pos-8), pos+15)
+                warnings.append({"rule": "track_reading", "msg": f"{where}，从第 {pos+1} 个口播字起读法不同。"
+                                 f"配音「{spoken[span]}」，字幕读法「{shown[span]}」。核对原意和词界。"})
+    return warnings
+
+def run_lint(text: str, rate: float = 4.5, track: str = "spoken", voice: Voice | None = None,
+             *, compare_tracks: bool = False) -> dict[str, Any]:
     voice = voice or Voice()
     raw_invisibles = INVISIBLE_CHARS_RE.findall(text)
     body, meta = load_body(text, track)
@@ -683,13 +713,17 @@ def run_lint(text: str, rate: float = 4.5, track: str = "spoken", voice: Voice |
         # 没读对正文，其余检查结果没有意义，只报这一条
         fails.insert(0, {"rule": "body_extraction", "msg": meta["problem"]})
         return {"status": "FAIL", "stats": stats, "fails": fails, "warns": warns}
+    if compare_tracks:
+        if meta["format"] == "table":
+            warns.extend(track_warnings(text))
+        else:
+            warns.append({"rule": "track_columns", "msg": "纯正文没有独立配音和字幕列，未进行双轨对照。"})
     for f in findings:
         (fails if f["level"] == "FAIL" else warns).append(_render(f))
     for n in voice.notes:
         warns.append({"rule": "voice_file", "msg": n})
     return {"status": "FAIL" if fails else ("WARN" if warns else "PASS"),
             "stats": stats, "fails": fails, "warns": warns}
-
 
 # --------------------------------------------------------------------------
 # diff：改稿保真
@@ -699,7 +733,6 @@ def count_negations(s: str) -> int:
     for w in sorted(NEG_NOT_NEGATION + NEG_DOUBLE, key=len, reverse=True):
         s = s.replace(w, "□" * len(w))
     return len(NEG_RE.findall(s))
-
 
 def _best_match(bs: str, a_sents: list[str]) -> tuple[str, float]:
     best, best_sim = "", 0.0
@@ -716,6 +749,54 @@ def _best_match(bs: str, a_sents: list[str]) -> tuple[str, float]:
             best, best_sim = x, r
     return best, best_sim
 
+def edit_context(before: str, after: str, track: str) -> str:
+    """按原顺序连读改动前后各一句。整句删除时也能看到失去的证据。"""
+    old, new = [split_sentences(load_body(text, track)[0]) for text in (before, after)]
+    lines = []
+    for group in difflib.SequenceMatcher(None, old, new, autojunk=False).get_grouped_opcodes(1):
+        lines.append(f"原稿第 {group[0][1]+1} 句起，改稿第 {group[0][3]+1} 句起")
+        for tag, i, j, k, l in group:
+            if tag == "equal":
+                lines.extend("  " + s for s in old[i:j])
+            else:
+                lines.extend("- " + s for s in old[i:j])
+                lines.extend("+ " + s for s in new[k:l])
+    return "\n".join(lines)
+
+def context_warnings(old: list[str], new: list[str], shared_facts: set[str]) -> list[dict[str, Any]]:
+    """定位全文词表不变、局部归属却可能变化的地方。保留原句供复核，不断言改错。"""
+    warnings = []
+    replacements = {}
+    for tag, i, j, k, l in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if tag != "replace":
+            continue
+        for index, (a, b) in enumerate(zip(old[i:j], new[k:l]), i+1):
+            if j-i != l-k:
+                break  # 拆并句缺少一一对应关系，改用上下文逐句读。
+            moved = (extract_facts(a) ^ extract_facts(b)) & shared_facts
+            if moved:
+                warnings.append({"rule": "fact_context_changed",
+                                 "msg": f"原稿第 {index} 句的数字或专名在全文仍有，所在句变了："
+                                        f"{'、'.join(sorted(moved))}。核对指向的对象。"})
+            for op, p, q, r, s in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+                if op == "replace":
+                    left, right = a[p:q], b[r:s]
+                    if left.isalnum() and right.isalnum():
+                        if (right, left) in replacements:
+                            prev = replacements[right, left]
+                            warnings.append({"rule": "fragment_exchange",
+                                             "msg": f"原稿第 {prev}、{index} 句中「{left}」与「{right}」"
+                                                    "互换，核对人物、动作或方向是否仍相符。"})
+                        replacements[left, right] = index
+    return warnings
+
+def source_changes(before: str, after: str) -> list[dict[str, Any]]:
+    pattern = re.compile(r"(?:按|据|根据|按照)[^，。！？；\n]{2,32}?(?:的说法|记载|所述|的介绍|的记录)(?=[，。；])")
+    removed = sorted(set(pattern.findall(before)) - set(pattern.findall(after)))
+    if not removed:
+        return []
+    return [{"rule": "source_context_changed",
+             "msg": "原稿的出处表述发生变化，请确认转述和结论仍分得清：" + "、".join(removed[:5])}]
 
 def run_diff(before_text: str, after_text: str, track: str = "spoken", voice: Voice | None = None) -> dict[str, Any]:
     """改稿前后保真检查（不调用任何模型）。"""
@@ -765,6 +846,8 @@ def run_diff(before_text: str, after_text: str, track: str = "spoken", voice: Vo
     # 轴 4：逐句对齐，比较否定极性（FAIL）和情态、程度词（WARN）
     b_sents = split_sentences(b_clean)
     a_sents = split_sentences(a_clean)
+    warns.extend(context_warnings(b_sents, a_sents, b_facts & a_facts))
+    warns.extend(source_changes(b_clean, a_clean))
     polarity: list[dict[str, Any]] = []
     softchg: list[dict[str, Any]] = []
     for idx, bs in enumerate(b_sents, 1):
@@ -828,7 +911,6 @@ def run_diff(before_text: str, after_text: str, track: str = "spoken", voice: Vo
     return {"status": status, "change_rate": change_rate, "diff_fails": fails, "diff_warns": warns,
             "after_lint": after_lint}
 
-
 # --------------------------------------------------------------------------
 # hook：开场钩子硬检（字数、估算时长、禁词）
 # --------------------------------------------------------------------------
@@ -855,8 +937,7 @@ def check_hooks(lines: list[str], rate: float = 4.5, voice: Voice | None = None,
             reasons.append(f"命中禁词：{', '.join(dict.fromkeys(banned))}")
         results.append({"hook": h, "chars": n, "est_sec": est, "pass": not reasons, "reasons": reasons})
     return {"candidates": results, "passed": sum(1 for r in results if r["pass"]), "total": len(results),
-            "note": "脚本只查字数、估算时长、禁词；失效条件（fails_when）和好坏由模型对照钩子库判断，由创作者最后定。"}
-
+            "note": "脚本只查字数、估算时长和禁词。请结合正文核对开场是否适用。"}
 
 # --------------------------------------------------------------------------
 # 命令行
@@ -865,17 +946,14 @@ def check_hooks(lines: list[str], rate: float = 4.5, voice: Voice | None = None,
 def _read(path: pathlib.Path) -> str:
     return path.read_text(encoding="utf-8")
 
-
 def _print_findings(prefix_fail: str, prefix_warn: str, fails: list[dict[str, Any]], warns: list[dict[str, Any]]) -> None:
     for f in fails:
         print(f"  {prefix_fail} [{f['rule']}] {f['msg']}")
     for w in warns:
         print(f"  {prefix_warn} [{w['rule']}] {w['msg']}")
 
-
 def _exit_code(failed: bool, report_only: bool) -> int:
     return 0 if report_only else (1 if failed else 0)
-
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="video-studio 口播稿门禁（lint / diff / hook）")
@@ -894,11 +972,13 @@ def main() -> int:
     p_lint.add_argument("file", type=pathlib.Path)
     p_lint.add_argument("--rate", type=float, default=4.5, help="口播语速（字/秒，默认 4.5）")
     p_lint.add_argument("--clean-watermarks", action="store_true", help="原位清除零宽和双向控制字符")
+    p_lint.add_argument("--compare-tracks", action="store_true", help="按表格行核对配音文本和字幕读法，仅提醒")
     common(p_lint)
 
     p_diff = sub.add_parser("diff", help="改稿前后对比")
     p_diff.add_argument("--before", type=pathlib.Path, required=True)
     p_diff.add_argument("--after", type=pathlib.Path, required=True)
+    p_diff.add_argument("--context", action="store_true", help="文本报告附上改动和相邻句，供连读复核")
     common(p_diff)
 
     p_hook = sub.add_parser("hook", help="开场钩子候选硬检（每行一条）")
@@ -919,7 +999,7 @@ def main() -> int:
                 if cleaned != raw:
                     args.file.write_text(cleaned, encoding="utf-8")
                     raw = cleaned
-            res = run_lint(raw, rate=args.rate, track=args.track, voice=voice)
+            res = run_lint(raw, rate=args.rate, track=args.track, voice=voice, compare_tracks=args.compare_tracks)
             if args.json:
                 print(json.dumps(res, ensure_ascii=False, indent=2))
             else:
@@ -930,7 +1010,8 @@ def main() -> int:
             return _exit_code(res["status"] == "FAIL", args.report_only)
 
         if args.cmd == "diff":
-            res = run_diff(_read(args.before), _read(args.after), track=args.track, voice=voice)
+            before, after = _read(args.before), _read(args.after)
+            res = run_diff(before, after, track=args.track, voice=voice)
             if args.json:
                 print(json.dumps(res, ensure_ascii=False, indent=2))
             else:
@@ -939,6 +1020,8 @@ def main() -> int:
                       + (f"{cr * 100:.1f}%" if cr is not None else "未计算"))
                 _print_findings("FAIL", "WARN", res["diff_fails"], res["diff_warns"])
                 _print_findings("AFTER_FAIL", "AFTER_WARN", res["after_lint"]["fails"], res["after_lint"]["warns"])
+                if args.context:
+                    print(edit_context(before, after, args.track))
             return _exit_code(res["status"] == "FAIL", args.report_only)
 
         if args.cmd == "hook":
@@ -960,7 +1043,6 @@ def main() -> int:
         print(f"读不了输入文件：{e}", file=sys.stderr)
         return 2
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
